@@ -21,13 +21,13 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-import httpx
 from sqlalchemy import select, or_, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -36,6 +36,7 @@ from app.models.agent_skill import (
     AgentSkill, SCOPE_PERSONAL, SCOPE_ORG, STATUS_DRAFT, STATUS_ACTIVE,
     STATUS_ARCHIVED, SHARE_NONE, SHARE_GRANT, SHARE_ORG,
 )
+from app.services.public_url_fetch import fetch_public_https
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +45,7 @@ _SKILL_PACK_ALLOWED_FIELDS = {
     "name", "description", "agent_name", "system_prompt",
     "provider", "tools", "cost_tier", "acceptance_criteria",
 }
+_SKILL_PACK_MAX_BYTES = 1_048_576
 
 
 def _gen_id() -> str:
@@ -379,13 +381,13 @@ async def import_skill_pack(
     if not settings.agent_skill_enabled:
         return None
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.get(git_url)
-            if resp.status_code != 200:
-                logger.warning("skill_pack_fetch_failed: status=%s url=%s", resp.status_code, git_url)
-                return None
-            data = resp.json()
-    except (httpx.HTTPError, json.JSONDecodeError, ValueError) as e:
+        body, _ = await asyncio.to_thread(fetch_public_https, git_url, max_bytes=_SKILL_PACK_MAX_BYTES)
+    except ValueError as e:
+        logger.warning("skill_pack_fetch_failed: %s url=%s", e, git_url)
+        return None
+    try:
+        data = json.loads(body)
+    except ValueError as e:
         logger.warning("skill_pack_parse_failed: %s url=%s", e, git_url)
         return None
 

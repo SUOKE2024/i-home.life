@@ -16,6 +16,7 @@
 import logging
 
 from app.agents.qa_inspector import (
+    MAX_INSPECTION_IMAGES,
     _call_vision_llm,
     _fetch_image_bytes,
     _parse_vision_json,
@@ -106,7 +107,7 @@ async def run_ai_patrol(project_id: str, photos: list[dict]) -> dict:
     vision_used = None
     degrade_count = 0
 
-    for photo in photos:
+    for index, photo in enumerate(photos):
         url = photo.get("url", "")
         scene_type = photo.get("scene_type", "waterproofing")
         location = photo.get("location", "")
@@ -121,6 +122,8 @@ async def run_ai_patrol(project_id: str, photos: list[dict]) -> dict:
         )
 
         try:
+            if index >= MAX_INSPECTION_IMAGES:
+                raise ValueError(f"超出单次巡检照片上限 {MAX_INSPECTION_IMAGES} 张")
             image_bytes, mime = _fetch_image_bytes(url)
             raw = _call_vision_llm(prompt, image_bytes, mime)
             parsed = _parse_vision_json(raw)

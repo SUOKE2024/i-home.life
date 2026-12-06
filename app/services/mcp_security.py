@@ -35,6 +35,50 @@ def _is_unsafe_ip(ip: str) -> bool:
     return bool(addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_reserved)
 
 
+_NAT64_PREFIX = ipaddress.ip_network("64:ff9b::/96")
+
+
+class UnsafeAddressError(ValueError):
+    """目标主机无法解析，或解析结果含非公网地址。"""
+
+
+def is_public_ip(ip: str) -> bool:
+    """比 _is_unsafe_ip 更严：还要求全局可路由（排除 CGNAT 100.64/10、组播等），
+    IPv4-mapped / 6to4 / NAT64 地址按内嵌的 IPv4 判定。"""
+    try:
+        addr = ipaddress.ip_address(ip.strip())
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address):
+        embedded = addr.ipv4_mapped or addr.sixtofour
+        if embedded is None and addr in _NAT64_PREFIX:
+            embedded = ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF)
+        if embedded is not None:
+            addr = embedded
+    return bool(addr.is_global and not addr.is_multicast and not _is_unsafe_ip(str(addr)))
+
+
+def resolve_public_addresses(host: str, port: int) -> list[str]:
+    """单次解析 host，任一结果非公网即整体拒绝，返回去重后的 IP 列表。
+
+    调用方必须直接连接返回的 IP，不得再按 host 重新解析（否则 DNS rebinding 可绕过）。
+    """
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError) as exc:
+        raise UnsafeAddressError("无法解析目标主机") from exc
+    addresses: list[str] = []
+    for info in infos:
+        ip = str(info[4][0])
+        if not is_public_ip(ip):
+            raise UnsafeAddressError("目标主机解析到非公网地址")
+        if ip not in addresses:
+            addresses.append(ip)
+    if not addresses:
+        raise UnsafeAddressError("无法解析目标主机")
+    return addresses
+
+
 def is_ssrf_unsafe_url(url: str) -> bool:
     """判断 URL 是否指向不安全目标（SSRF 防御）：
     - 非 http/https 协议 → True

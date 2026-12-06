@@ -25,6 +25,7 @@ from PIL import Image, ImageDraw, ImageFont
 from app.agents.base import BaseAgent, PROVIDER_REGISTRY
 from app.config import get_settings
 from app.services.agent_tool_registry import tool_registry
+from app.services.public_url_fetch import fetch_public_https
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -33,6 +34,10 @@ _QA_TOOL_SCHEMAS = tool_registry.get_openai_schemas_for_category("qa")
 
 # F38: 真实 CV 视觉模型供应商优先级（对齐 sketch_to_3d，复用 LLM fallback 供应商）
 _CV_VISION_PROVIDER_PRIORITY = ("deepseek", "glm", "qwen")
+
+# 真实 CV 单次调用最多分析的照片数，以及远程照片的抓取上限
+MAX_INSPECTION_IMAGES = 8
+MAX_IMAGE_BYTES = 1_048_576
 
 
 # 各阶段验收项目（分项验收清单）
@@ -144,18 +149,25 @@ DEFECT_KEYWORD_MAP = {
 # ── F38 真实 CV 视觉模型辅助（模块级，便于单测 monkeypatch）──
 
 
+def _limit_inspection_images(images: list) -> tuple[list, str]:
+    """截取真实 CV 本次分析的照片，返回 (待分析照片, 超限说明)。"""
+    analyzed = list(images[:MAX_INSPECTION_IMAGES])
+    skipped = len(images) - len(analyzed)
+    if skipped <= 0:
+        return analyzed, ""
+    return analyzed, f"（超出单次上限 {MAX_INSPECTION_IMAGES} 张，其余 {skipped} 张未分析）"
+
+
 def _fetch_image_bytes(url: str) -> tuple[bytes, str]:
-    """获取图片内容，返回 (bytes, mime_type)。支持 data: URL 与 http(s) URL。"""
+    """获取图片内容，返回 (bytes, mime_type)。支持 data: URL 与公网 https URL。"""
     if url.startswith("data:"):
         header, _, b64data = url.partition(",")
         mime = header[5:].split(";")[0] or "image/png"
         return base64.b64decode(b64data), mime
     if url.startswith(("http://", "https://")):
-        resp = httpx.get(url, timeout=30.0, follow_redirects=True)
-        resp.raise_for_status()
-        mime = resp.headers.get("content-type", "image/jpeg")
-        return resp.content, mime
-    raise ValueError(f"不支持的图片 URL: {url}")
+        data, mime = fetch_public_https(url, max_bytes=MAX_IMAGE_BYTES, accept=b"image/*")
+        return data, mime or "image/jpeg"
+    raise ValueError("不支持的图片 URL")
 
 
 def _call_vision_llm(prompt: str, image_bytes: bytes, mime_type: str) -> str:
@@ -902,7 +914,7 @@ class QAInspectorAgent(BaseAgent):
             result["cv_mode"] = "real_vision_llm"
             result["note"] = (
                 f"分项判定由规则引擎生成，缺陷识别由多模态视觉模型分析 "
-                f"{len(images)} 张现场照片（检出 {len(vision_defects)} 项）"
+                f"{min(len(images), MAX_INSPECTION_IMAGES)} 张现场照片（检出 {len(vision_defects)} 项）"
             )
             result["reply"] += f" 视觉检出 {len(vision_defects)} 项缺陷"
         elif images:
@@ -964,7 +976,7 @@ class QAInspectorAgent(BaseAgent):
             except Exception as e:
                 logger.error("compare_with_design real_cv 失败，降级 mock: %s", e)
                 result = self._compare_with_design_mock(inspection_data)
-                result["note"] = f"真实 CV 调用失败，已降级为 mock 模拟: {e}"
+                result["note"] = "真实 CV 调用失败（照片不可获取或视觉模型不可用），已降级为 mock 模拟"
         else:
             result = self._compare_with_design_mock(inspection_data)
         # v1.15.x 走查修复：0 可比对项（无照片/无规格/无尺寸）不得输出
@@ -1098,7 +1110,8 @@ class QAInspectorAgent(BaseAgent):
         image_analyses = []
         matched = 0
 
-        for img in images:
+        analyzed, skipped_note = _limit_inspection_images(images)
+        for img in analyzed:
             prompt = _build_compare_vision_prompt(img, specs, expected_dims)
             image_bytes, mime = _fetch_image_bytes(img.get("url", ""))
             raw = _call_vision_llm(prompt, image_bytes, mime)
@@ -1188,7 +1201,7 @@ class QAInspectorAgent(BaseAgent):
             "engine": "vision_llm",
             "is_placeholder": False,
             "cv_mode": "real_vision_llm",
-            "note": f"由多模态视觉模型比对 {len(images)} 张照片与设计图纸生成",
+            "note": f"由多模态视觉模型比对 {len(analyzed)} 张照片与设计图纸生成{skipped_note}",
             "reply": (
                 f"设计图纸比对完成：{phase} 阶段，"
                 f"共 {total_checks} 项检查，一致 {matched} 项，"
@@ -1230,7 +1243,7 @@ class QAInspectorAgent(BaseAgent):
             except Exception as e:
                 logger.error("detect_defects real_cv 失败，降级 mock: %s", e)
                 result = self._detect_defects_mock(image_data)
-                result["note"] = f"真实 CV 调用失败，已降级为 mock 模拟: {e}"
+                result["note"] = "真实 CV 调用失败（照片不可获取或视觉模型不可用），已降级为 mock 模拟"
         else:
             result = self._detect_defects_mock(image_data)
         if image_data.get("include_chart"):
@@ -1306,7 +1319,8 @@ class QAInspectorAgent(BaseAgent):
         check_categories = [c for c in check_categories if any(d["code"] == c for d in DEFECT_CATEGORIES)]
 
         detected_defects = []
-        for img in images:
+        analyzed, skipped_note = _limit_inspection_images(images)
+        for img in analyzed:
             prompt = _build_defect_vision_prompt(img.get("location", ""), img.get("type", ""), check_categories)
             image_bytes, mime = _fetch_image_bytes(img.get("url", ""))
             raw = _call_vision_llm(prompt, image_bytes, mime)
@@ -1316,7 +1330,7 @@ class QAInspectorAgent(BaseAgent):
                 if defect:
                     detected_defects.append(defect)
 
-        checked_items = len(images) * len(check_categories)
+        checked_items = len(analyzed) * len(check_categories)
         return self._finalize_defect_result(
             project_id=project_id,
             phase=phase,
@@ -1327,7 +1341,7 @@ class QAInspectorAgent(BaseAgent):
             engine="vision_llm",
             cv_mode="real_vision_llm",
             is_placeholder=False,
-            note=f"由多模态视觉模型分析 {len(images)} 张现场照片生成",
+            note=f"由多模态视觉模型分析 {len(analyzed)} 张现场照片生成{skipped_note}",
         )
 
     @staticmethod
