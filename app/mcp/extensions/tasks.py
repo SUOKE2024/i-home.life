@@ -38,10 +38,13 @@ class TaskState:
 class _Task:
     """内存任务对象"""
 
-    __slots__ = ("id", "name", "arguments", "state", "result", "error", "created_at", "updated_at", "metadata")
+    __slots__ = (
+        "id", "owner_id", "name", "arguments", "state", "result", "error", "created_at", "updated_at", "metadata",
+    )
 
-    def __init__(self, name: str, arguments: dict, metadata: dict | None = None):
+    def __init__(self, owner_id: str, name: str, arguments: dict, metadata: dict | None = None):
         self.id = str(uuid.uuid4())
+        self.owner_id = owner_id
         self.name = name
         self.arguments = arguments
         self.state = TaskState.SUBMITTED
@@ -82,40 +85,56 @@ class TasksExtension(Extension):
         for tid in expired:
             del self._tasks[tid]
 
-    async def dispatch(self, method: str, params: dict | None = None) -> tuple[dict | None, dict | None]:
+    async def dispatch(
+        self,
+        method: str,
+        params: dict | None = None,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = False,
+    ) -> tuple[dict | None, dict | None]:
         params = params or {}
+        if not user_id:
+            return None, {"code": -32600, "message": "Tasks 方法需要已认证调用者"}
         await self._cleanup_expired()
 
         if method == "tasks/create":
-            return await self.create_task(params)
+            return await self.create_task(params, user_id)
         if method == "tasks/update":
-            return await self.update_task(params)
+            return await self.update_task(params, user_id, is_admin)
         if method == "tasks/get":
-            return await self.get_task(params)
+            return await self.get_task(params, user_id, is_admin)
         if method == "tasks/list":
-            return await self.list_tasks(params)
+            return await self.list_tasks(params, user_id, is_admin)
         if method == "tasks/cancel":
-            return await self.cancel_task(params)
+            return await self.cancel_task(params, user_id, is_admin)
 
         return None, {"code": -32601, "message": f"Tasks 方法不存在: {method}"}
 
-    async def create_task(self, params: dict) -> tuple[dict | None, dict | None]:
+    def _get_accessible(self, task_id: str, user_id: str, is_admin: bool) -> _Task | None:
+        """按 id 取任务并校验归属；非创建者（且非 admin）与不存在同样返回 None，不泄露存在性。"""
+        task = self._tasks.get(task_id)
+        if task is None or not (is_admin or task.owner_id == user_id):
+            return None
+        return task
+
+    async def create_task(self, params: dict, user_id: str) -> tuple[dict | None, dict | None]:
         name = params.get("name")
         if not name:
             return None, {"code": -32602, "message": "缺少参数: name"}
         arguments = params.get("arguments", {})
         metadata = params.get("metadata", {})
         async with self._lock:
-            task = _Task(name, arguments, metadata)
+            task = _Task(user_id, name, arguments, metadata)
             self._tasks[task.id] = task
         return {"task": task.to_dict()}, None
 
-    async def update_task(self, params: dict) -> tuple[dict | None, dict | None]:
+    async def update_task(self, params: dict, user_id: str, is_admin: bool) -> tuple[dict | None, dict | None]:
         task_id = params.get("id")
         if not task_id:
             return None, {"code": -32602, "message": "缺少参数: id"}
         async with self._lock:
-            task = self._tasks.get(task_id)
+            task = self._get_accessible(task_id, user_id, is_admin)
             if task is None:
                 return None, {"code": -32602, "message": f"任务不存在: {task_id}"}
             if "state" in params:
@@ -129,30 +148,31 @@ class TasksExtension(Extension):
             task.updated_at = time.time()
             return {"task": task.to_dict()}, None
 
-    async def get_task(self, params: dict) -> tuple[dict | None, dict | None]:
+    async def get_task(self, params: dict, user_id: str, is_admin: bool) -> tuple[dict | None, dict | None]:
         task_id = params.get("id")
         if not task_id:
             return None, {"code": -32602, "message": "缺少参数: id"}
-        task = self._tasks.get(task_id)
-        if task is None:
-            return None, {"code": -32602, "message": f"任务不存在: {task_id}"}
-        return {"task": task.to_dict()}, None
+        async with self._lock:
+            task = self._get_accessible(task_id, user_id, is_admin)
+            if task is None:
+                return None, {"code": -32602, "message": f"任务不存在: {task_id}"}
+            return {"task": task.to_dict()}, None
 
-    async def list_tasks(self, params: dict) -> tuple[dict | None, dict | None]:
+    async def list_tasks(self, params: dict, user_id: str, is_admin: bool) -> tuple[dict | None, dict | None]:
         state_filter = params.get("state")
         limit = min(params.get("limit", 100), 500)  # 上限 500 防滥用
-        tasks = list(self._tasks.values())
+        tasks = [t for t in self._tasks.values() if is_admin or t.owner_id == user_id]
         if state_filter:
             tasks = [t for t in tasks if t.state == state_filter]
         tasks.sort(key=lambda t: t.updated_at, reverse=True)
         return {"tasks": [t.to_dict() for t in tasks[:limit]]}, None
 
-    async def cancel_task(self, params: dict) -> tuple[dict | None, dict | None]:
+    async def cancel_task(self, params: dict, user_id: str, is_admin: bool) -> tuple[dict | None, dict | None]:
         task_id = params.get("id")
         if not task_id:
             return None, {"code": -32602, "message": "缺少参数: id"}
         async with self._lock:
-            task = self._tasks.get(task_id)
+            task = self._get_accessible(task_id, user_id, is_admin)
             if task is None:
                 return None, {"code": -32602, "message": f"任务不存在: {task_id}"}
             if task.state in (TaskState.COMPLETED, TaskState.FAILED, TaskState.CANCELED):
