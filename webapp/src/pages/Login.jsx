@@ -12,6 +12,24 @@ const REGISTER_ROLES = [
   { value: 'supplier', label: '供应商' },
 ]
 
+// 浏览器解析 URL 时会把 \ 视作 /、剔除制表/换行符，"/\evil.example" 这类值能绕过前缀判断变成协议相对地址；
+// 因此按站点 origin 解析一次，校验解析结果并直接跳转该结果的绝对 href（不再回退为可被重新解析的相对串）。
+function resolveSameOriginRedirect(value) {
+  const origin = window.location.origin
+  const fallback = new URL('/', origin).href
+  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//')) return fallback
+  if (/[\\\u0000-\u001f\u007f\s]/.test(value)) return fallback
+  let url
+  try {
+    url = new URL(value, origin)
+  } catch {
+    return fallback
+  }
+  if (url.origin !== origin || url.username || url.password) return fallback
+  if (/%(2f|5c)/i.test(url.pathname)) return fallback
+  return url.href
+}
+
 export default function LoginPage() {
   const [searchParams] = useSearchParams()
   const { setAuth, toast } = useApp()
@@ -42,7 +60,7 @@ export default function LoginPage() {
     }
   }, [])
 
-  // 登录成功后的跳转目标：仅接受站内绝对路径（/xxx），拒绝外部 URL / 协议相对地址
+  // 登录成功后的跳转目标：仅接受解析后与本站同源的站内路径，拒绝外部 URL / 协议相对地址
   const afterAuth = (r, action, accountLabel, fallbackPath = '/') => {
     if (r.isSuccess && r.data) {
       setAuth(r.data.user || { phone })
@@ -50,8 +68,7 @@ export default function LoginPage() {
       const redirectTo = searchParams.get('redirect') || fallbackPath
       // 跨 SPA 跳转（如 /console/ 属独立控制台应用）：必须整页加载而非 React Router navigate，
       // 否则 webapp 路由无 /console/ 会被 catch-all 重定向回 '/'
-      const safePath = redirectTo.startsWith('/') && !redirectTo.startsWith('//') ? redirectTo : '/'
-      window.location.href = safePath
+      window.location.href = resolveSameOriginRedirect(redirectTo)
     } else {
       setErr(r.error || '操作失败，请重试')
     }
