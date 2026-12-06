@@ -24,6 +24,14 @@ from app.ws import ws_manager
 
 router = APIRouter(prefix="/products", tags=["产品/服务管理"])
 
+PRODUCT_PUBLISHER_ROLES = ("supplier", "admin")
+
+
+def require_product_publisher(current_user: User) -> None:
+    """产品写入路径（创建 / 拍照识别与确认 / 批量上传）共用的角色门控，单源勿各自另写。"""
+    if current_user.role not in PRODUCT_PUBLISHER_ROLES:
+        raise HTTPException(status_code=403, detail="仅供应商角色可发布产品")
+
 
 def _safe_json(value: str | None) -> list | dict | None:
     """防御性 JSON 解析：DB 中 images/tags/specs 可能存有非 JSON 脏数据，
@@ -74,8 +82,7 @@ async def create_product(
     # 角色门控（v1.15.4）：仅供应商/管理员可创建产品。
     # 此前条件 role!=supplier and not is_verified 允许任何已认证用户发布（授权缺口）。
     # 供应商实名认证（is_verified）属平台审核策略，由身份认证流程独立管理，此处不双重拦截。
-    if current_user.role not in ("supplier", "admin"):
-        raise HTTPException(status_code=403, detail="仅供应商角色可发布产品")
+    require_product_publisher(current_user)
 
     # 获取供应商信息（供应商档案以预留手机号关联账号；
     # 反查失败必须显式报错——此前回退空串 supplier_id 会撞 products_supplier_id_fkey

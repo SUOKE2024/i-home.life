@@ -9,6 +9,7 @@ from app.database import get_db, async_session
 from app.models.user import User
 from app.models.procurement import Supplier
 from app.auth import get_current_user
+from app.api.products import require_product_publisher
 from app.schemas.product_batch import (
     BatchUploadResponse,
     AIJobStatus,
@@ -27,9 +28,7 @@ async def upload_batch_products(
     db: AsyncSession = Depends(get_db),
 ):
     """上传 Excel/CSV 文件批量创建产品"""
-    # 权限校验
-    if current_user.role != "supplier" and not current_user.is_verified:
-        raise HTTPException(status_code=403, detail="仅已认证的供应商可发布产品")
+    require_product_publisher(current_user)
 
     # 获取供应商信息
     stmt = select(Supplier).where(Supplier.phone == current_user.phone)

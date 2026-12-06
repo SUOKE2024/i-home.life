@@ -12,6 +12,7 @@ from app.models.user import User
 from app.models.product import Product
 from app.models.procurement import Supplier
 from app.auth import get_current_user
+from app.api.products import require_product_publisher
 from app.services import image_recognition_service
 from app.schemas.product import ProductResponse
 
@@ -26,8 +27,7 @@ async def scan_product(
     db: AsyncSession = Depends(get_db),
 ):
     """拍照识别产品 — 返回识别结果供用户确认"""
-    if current_user.role != "supplier" and not current_user.is_verified:
-        raise HTTPException(status_code=403, detail="仅已认证的供应商可使用此功能")
+    require_product_publisher(current_user)
 
     # 校验图片
     content_type = image.content_type or ""
@@ -86,8 +86,7 @@ async def confirm_scan_product(
     db: AsyncSession = Depends(get_db),
 ):
     """确认拍照识别的产品并创建"""
-    if current_user.role != "supplier" and not current_user.is_verified:
-        raise HTTPException(status_code=403, detail="仅已认证的供应商可发布产品")
+    require_product_publisher(current_user)
 
     # 获取供应商（与 POST /api/products 同口径：无档案显式 422 可诊断，
     # 不再回退空串 supplier_id 去撞 products_supplier_id_fkey 外键）
