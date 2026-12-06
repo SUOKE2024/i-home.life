@@ -104,17 +104,18 @@ async def list_suppliers(
     response_model=SupplierResponse,
     status_code=status.HTTP_201_CREATED,
     summary="创建供应商",
-    description="在系统中添加一个新的供应商信息。",
+    description="平台管理员在全站供应商名录中添加供应商（名录对所有登录用户可见并参与采购/设计匹配）。",
     response_description="创建成功，返回供应商信息",
     responses={
         201: {"description": "创建成功"},
         400: {"description": "请求参数无效"},
         401: {"description": "未登录或 Token 无效"},
+        403: {"description": "无管理员权限"},
     },
 )
 async def create_supplier(
     data: SupplierCreate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_user_write),
     db: AsyncSession = Depends(get_db),
 ):
     supplier = await procurement_service.create_supplier(db, data.model_dump())
