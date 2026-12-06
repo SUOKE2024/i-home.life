@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import ipaddress
 import time
 from collections import defaultdict, deque
 from typing import Awaitable, Callable
@@ -87,17 +88,30 @@ def _cleanup_expired(now: float) -> None:
 
 
 def _get_client_ip(request: Request) -> str:
-    """获取客户端真实 IP。
+    """获取限流用的客户端 IP。
 
-    优先取 X-Forwarded-For 首位（反向代理/Nginx 场景）；
+    X-Forwarded-For 左侧条目由客户端任意填写（Nginx `$proxy_add_x_forwarded_for` 只在末尾追加
+    $remote_addr），取首位会让轮换该头绕过按 IP 限流。因此以 TCP 对端为准（uvicorn 默认
+    proxy_headers 已对受信的 127.0.0.1 解析出真实对端）；仅当对端仍是本机回环（本机反代未经
+    uvicorn 解析）时，取 X-Forwarded-For 末位——即本机反代写入的那一跳。
     ASGITransport 测试场景下 request.client 可能为 None，降级为 "unknown"。
     """
-    xff = request.headers.get("x-forwarded-for")
-    if xff:
-        # X-Forwarded-For: client, proxy1, proxy2 — 取第一个
-        return str(xff.split(",")[0].strip())
     client = request.client
-    return client.host if client else "unknown"
+    peer = client.host if client else "unknown"
+    if _is_loopback(peer):
+        xff = request.headers.get("x-forwarded-for")
+        if xff:
+            last_hop = xff.split(",")[-1].strip()
+            if last_hop:
+                return last_hop
+    return peer
+
+
+def _is_loopback(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 async def rate_limit_middleware(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
