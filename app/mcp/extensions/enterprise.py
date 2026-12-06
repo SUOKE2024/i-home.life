@@ -37,12 +37,13 @@ class EnterpriseExtension(Extension):
         method: str,
         params: dict | None = None,
         db: Any = None,
+        actor: Any = None,
     ) -> tuple[dict | None, dict | None]:
         params = params or {}
         if method == "enterprise/status":
             return self.status(), None
         if method == "enterprise/audit":
-            return await self.audit(params, db)
+            return await self.audit(params, db, actor)
         return None, {"code": -32601, "message": f"Enterprise 方法不存在: {method}"}
 
     def status(self) -> dict:
@@ -70,17 +71,24 @@ class EnterpriseExtension(Extension):
             },
         }
 
-    async def audit(self, params: dict, db: Any) -> tuple[dict | None, dict | None]:
+    async def audit(self, params: dict, db: Any, actor: Any = None) -> tuple[dict | None, dict | None]:
         """审计轨迹查询（只读，追溯到最近 N 条审计日志）
 
-        需 db session（由 API 层注入）。未提供 db 时返回不可用错误。
+        需 db session 与已认证主体 actor（均由 API 层注入）。
+        授权范围只取自 actor：admin 可读全平台，其他角色仅限 actor 本人的行；
+        params 中的 user_id / role 等字段不参与授权。
         """
         limit = min(int(params.get("limit", 20) or 20), 100)  # 上限 100 防滥用
         action = params.get("action")
         if db is None:
             return None, {"code": -32602, "message": "Enterprise/audit 需要数据库会话"}
+        actor_id = getattr(actor, "id", None)
+        if not actor_id:
+            return None, {"code": -32001, "message": "Enterprise/audit 需要已认证的调用者"}
         try:
             stmt = select(AuditLog).order_by(AuditLog.created_at.desc()).limit(limit)
+            if getattr(actor, "role", None) != "admin":
+                stmt = stmt.where(AuditLog.user_id == actor_id)
             if action:
                 stmt = stmt.where(AuditLog.action == action)
             rows = (await db.execute(stmt)).scalars().all()

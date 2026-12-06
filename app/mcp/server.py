@@ -329,7 +329,7 @@ class MCPServer:
     # ── v1.3.0 JSON-RPC 方法分发 ──
 
     async def dispatch_method(
-        self, method: str, params: dict | None = None, db: Any = None,
+        self, method: str, params: dict | None = None, db: Any = None, actor: Any = None,
     ) -> tuple[dict | None, dict | None]:
         """分发 JSON-RPC 方法（server/discover / tools/list / tools/call 等）
 
@@ -337,6 +337,7 @@ class MCPServer:
             method: JSON-RPC 方法名
             params: 方法参数
             db: 可选数据库会话（透传给需要持久化的扩展，如 enterprise/audit）
+            actor: 已认证的调用者（User），enterprise/audit 据此限定可见范围；缺省时拒绝
 
         Returns:
             (result, error) —— 成功时 result 非 None，失败时 error 非 None
@@ -376,7 +377,7 @@ class MCPServer:
             ent_ext = self.get_extension("enterprise")
             if ent_ext is None:
                 return None, self.make_error(-32601, f"Enterprise 扩展未启用: {method}")
-            result = await ent_ext.dispatch(method, params, db=db)
+            result = await ent_ext.dispatch(method, params, db=db, actor=actor)
             return cast(tuple[dict | None, dict | None], result)
 
         return None, self.make_error(-32601, f"方法不存在: {method}")

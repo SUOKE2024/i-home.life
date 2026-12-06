@@ -237,7 +237,7 @@ async def mcp_jsonrpc(
         await _check_project_access_for_args(arguments, current_user, db)
 
     # 分发方法
-    result, error = await mcp_server.dispatch_method(method, params, db=db)
+    result, error = await mcp_server.dispatch_method(method, params, db=db, actor=current_user)
     response = mcp_server.to_mcp_response(req.id, result=result, error=error)
 
     # MCP 2026-07-28 SEP-414: W3C Trace Context 嵌入响应 _meta
