@@ -58,6 +58,17 @@ async def ensure_account(db: AsyncSession, user_id: str) -> PointsAccount:
     return account
 
 
+async def get_account(db: AsyncSession, user_id: str) -> PointsAccount | None:
+    """只读查询积分账户：不存在返回 None，不创建、不重置年度统计"""
+    stmt = select(PointsAccount).where(PointsAccount.user_id == user_id)
+    result = await db.execute(stmt)
+    return result.scalar_one_or_none()
+
+
+def current_points_year() -> int:
+    return datetime.now(_BJ_TZ).year
+
+
 # ── 积分变更 ──
 
 async def earn_points(

@@ -40,8 +40,19 @@ async def get_user_account(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """查看指定用户的积分账户"""
-    account = await points_service.ensure_account(db, user_id)
+    """查看指定用户的积分账户（仅本人或管理员）"""
+    if current_user.role == "admin":
+        account = await points_service.get_account(db, user_id)
+        if account is None:
+            raise HTTPException(status_code=404, detail="积分账户不存在")
+        response = PointsAccountResponse.model_validate(account)
+        if account.year_updated != points_service.current_points_year():
+            response.year_earned = 0
+            response.year_spent = 0
+        return response
+    if user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="无权查看该用户的积分账户")
+    account = await points_service.ensure_account(db, current_user.id)
     return PointsAccountResponse.model_validate(account)
 
 
