@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { Logo } from '../components/ui'
 import { useApp } from '../lib/store'
-import { login, register, demoLogin, DEMO_ACCOUNTS, getOneClickAuthToken, oneClickH5Login, wechatAuthorizeUrl } from '../lib/api'
+import { login, register, demoLogin, DEMO_ACCOUNTS, getOneClickAuthToken, oneClickH5Login, wechatAuthorizeUrl, WECHAT_OAUTH_STATE_KEY } from '../lib/api'
 
 // 注册可选主角色（对齐后端 User.role 主角色，不含 admin——管理员不可自注册）
 const REGISTER_ROLES = [
@@ -161,6 +161,7 @@ export default function LoginPage() {
         setErr(r.error || '微信登录暂不可用')
         return
       }
+      sessionStorage.setItem(WECHAT_OAUTH_STATE_KEY, r.data.state)
       window.location.href = r.data.url
     } catch (e) {
       setErr(e instanceof Error ? e.message : '微信登录失败')
