@@ -7,9 +7,12 @@
 - 超限返回 429，并携带 X-RateLimit-* 与 Retry-After 响应头
 - 通过 Settings.rate_limit_enabled feature flag 控制开关
 - 按需清理过期条目，避免内存无限增长
+- 客户端地址取自 app.middleware.client_ip.get_client_ip（不信任调用方写入的 X-Forwarded-For）
+- 密码登录另有按账户的失败锁定（与来源地址无关），见 reserve_login_attempt
 """
 from __future__ import annotations
 
+import hashlib
 import time
 from collections import defaultdict, deque
 from typing import Awaitable, Callable
@@ -17,6 +20,8 @@ from typing import Awaitable, Callable
 import structlog
 from fastapi import Request
 from starlette.responses import JSONResponse, Response
+
+from app.middleware.client_ip import get_client_ip
 
 logger = structlog.get_logger("ihome")
 
@@ -56,10 +61,15 @@ _windows: defaultdict[str, defaultdict[str, deque]] = defaultdict(
 # 全局清理计数器（非线程安全，单进程足够；多 worker 部署需替换为 Redis）
 _cleanup_counter: int = 0
 
+# 按账户的密码登录尝试时间戳：{sha256(phone): deque[ts]}（键哈希化，不在内存中留存明文手机号）
+_login_attempts: defaultdict[str, deque] = defaultdict(deque)
+_login_cleanup_counter: int = 0
+
 
 def reset_rate_limit_store() -> None:
     """清空速率限制存储（主要用于测试隔离）。"""
     _windows.clear()
+    _login_attempts.clear()
 
 
 def _cleanup_expired(now: float) -> None:
@@ -86,18 +96,54 @@ def _cleanup_expired(now: float) -> None:
         del _windows[ip]
 
 
-def _get_client_ip(request: Request) -> str:
-    """获取客户端真实 IP。
+def _login_key(phone: str) -> str:
+    return hashlib.sha256(phone.encode("utf-8")).hexdigest()
 
-    优先取 X-Forwarded-For 首位（反向代理/Nginx 场景）；
-    ASGITransport 测试场景下 request.client 可能为 None，降级为 "unknown"。
+
+def _prune_login_attempts(cutoff: float) -> None:
+    empty_keys: list[str] = []
+    for key, timestamps in _login_attempts.items():
+        while timestamps and timestamps[0] < cutoff:
+            timestamps.popleft()
+        if not timestamps:
+            empty_keys.append(key)
+    for key in empty_keys:
+        del _login_attempts[key]
+
+
+def reserve_login_attempt(phone: str) -> int:
+    """为该账户占用一次密码校验名额；已锁定时返回 Retry-After 秒数（>0），否则返回 0。
+
+    名额在校验密码之前同步占用（检查与写入之间无 await），并发请求无法共享同一个空位；
+    登录成功后由 clear_login_attempts 清零。阈值复用 rate_limit_auth_per_minute，
+    窗口为 login_lockout_seconds。受 rate_limit_enabled 控制；进程内存储，多 worker 各自计数。
     """
-    xff = request.headers.get("x-forwarded-for")
-    if xff:
-        # X-Forwarded-For: client, proxy1, proxy2 — 取第一个
-        return str(xff.split(",")[0].strip())
-    client = request.client
-    return client.host if client else "unknown"
+    from app.config import get_settings
+    settings = get_settings()
+    if not settings.rate_limit_enabled:
+        return 0
+
+    global _login_cleanup_counter
+    now = time.time()
+    window_seconds = settings.login_lockout_seconds
+    cutoff = now - window_seconds
+    _login_cleanup_counter += 1
+    if _login_cleanup_counter >= _CLEANUP_INTERVAL:
+        _login_cleanup_counter = 0
+        _prune_login_attempts(cutoff)
+
+    attempts = _login_attempts[_login_key(phone)]
+    while attempts and attempts[0] < cutoff:
+        attempts.popleft()
+    if len(attempts) >= settings.rate_limit_auth_per_minute:
+        return max(1, int(attempts[0] + window_seconds - now))
+    attempts.append(now)
+    return 0
+
+
+def clear_login_attempts(phone: str) -> None:
+    """密码校验通过后清除该账户的失败计数。"""
+    _login_attempts.pop(_login_key(phone), None)
 
 
 async def rate_limit_middleware(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
@@ -137,7 +183,7 @@ async def rate_limit_middleware(request: Request, call_next: Callable[[Request],
         limit = settings.rate_limit_per_minute
         path_key = "api"
 
-    ip = _get_client_ip(request)
+    ip = get_client_ip(request) or "unknown"
     now: float = time.time()
 
     # 按需清理过期条目（每 _CLEANUP_INTERVAL 次请求触发一次）
@@ -199,6 +245,8 @@ async def rate_limit_middleware(request: Request, call_next: Callable[[Request],
 
 
 __all__: list[str] = [
+    "clear_login_attempts",
     "rate_limit_middleware",
+    "reserve_login_attempt",
     "reset_rate_limit_store",
 ]

@@ -16,6 +16,7 @@ from app.api.auth import _issue_and_persist, _token_response
 from app.auth import get_current_user
 from app.config import get_settings
 from app.database import get_db
+from app.middleware.client_ip import get_client_ip
 from app.models.user import User
 from app.schemas.user import TokenResponse, UserResponse
 from app.services import wechat_miniprogram_service, wechat_oauth_service
@@ -43,10 +44,7 @@ class MiniProgramBindPhoneRequest(BaseModel):
 
 
 def _client_ip(request: Request) -> str:
-    xff = request.headers.get("x-forwarded-for")
-    if xff:
-        return xff.split(",")[0].strip()
-    return request.client.host if request.client else ""
+    return get_client_ip(request)
 
 
 @router.post("/login", response_model=TokenResponse)
