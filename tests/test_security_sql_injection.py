@@ -17,6 +17,8 @@ import uuid
 import pytest
 from httpx import AsyncClient
 
+from tests.admin_auth import platform_admin_headers
+
 
 # ── 数据库错误泄露关键字黑名单 ──────────────────────────────
 _DB_ERROR_KEYWORDS = (
@@ -258,7 +260,7 @@ class TestSqlInjectionProtection:
                 "category": f"flooring{injection}",
                 "rating": 4.5,
             },
-            headers=headers,
+            headers=await platform_admin_headers(),
         )
         assert resp.status_code != 500, (
             f"采购单 payload 注入导致 500: resp={resp.text[:300]!r}"

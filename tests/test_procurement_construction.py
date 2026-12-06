@@ -1,6 +1,8 @@
 import pytest
 from httpx import AsyncClient
 
+from tests.admin_auth import platform_admin_headers
+
 
 async def _register_and_login(client: AsyncClient) -> str:
     resp = await client.post(
@@ -23,7 +25,7 @@ async def test_list_suppliers(client: AsyncClient):
             "rating": 4.0,
             "phone": "13812345678",
         },
-        headers={"Authorization": f"Bearer {token}"},
+        headers=await platform_admin_headers(),
     )
     response = await client.get(
         "/api/procurement/suppliers",
@@ -64,7 +66,7 @@ async def test_create_quotation(client: AsyncClient):
     sup_resp = await client.post(
         "/api/procurement/suppliers",
         json={"name": "测试供应商", "category": "flooring", "rating": 4.0},
-        headers={"Authorization": f"Bearer {token}"},
+        headers=await platform_admin_headers(),
     )
     sup_id = sup_resp.json()["id"]
 
@@ -105,7 +107,7 @@ async def test_create_order(client: AsyncClient):
     sup_resp = await client.post(
         "/api/procurement/suppliers",
         json={"name": "订单供应商", "category": "custom_furniture", "rating": 4.5},
-        headers={"Authorization": f"Bearer {token}"},
+        headers=await platform_admin_headers(),
     )
     sup_id = sup_resp.json()["id"]
 

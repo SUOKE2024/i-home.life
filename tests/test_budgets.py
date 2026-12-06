@@ -11,6 +11,7 @@ from app.agents.budget import (
     TIER_PRICES,
     BudgetAgent,
 )
+from tests.admin_auth import platform_admin_headers
 
 
 async def _register_and_login(client: AsyncClient, phone: str = "13900000010") -> str:
@@ -720,7 +721,7 @@ async def test_f12_purchase_order_deducts_budget(client: AsyncClient):
     sup_resp = await client.post(
         "/api/procurement/suppliers",
         json={"name": "F12供应商", "category": "flooring", "rating": 4.5},
-        headers=headers,
+        headers=await platform_admin_headers(),
     )
     supplier_id = sup_resp.json()["id"]
     cat_resp = await client.post(
@@ -786,7 +787,7 @@ async def test_f12_purchase_order_without_budget(client: AsyncClient):
     sup_resp = await client.post(
         "/api/procurement/suppliers",
         json={"name": "F12供应商2", "category": "flooring", "rating": 4.0},
-        headers=headers,
+        headers=await platform_admin_headers(),
     )
     cat_resp = await client.post(
         "/api/materials/categories",

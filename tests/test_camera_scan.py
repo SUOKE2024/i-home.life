@@ -7,6 +7,8 @@
 import pytest
 from httpx import AsyncClient
 
+from tests.admin_auth import platform_admin_headers
+
 
 async def _auth_headers(
     client: AsyncClient, phone: str = "13900034001", role: str = "homeowner"
@@ -121,7 +123,7 @@ async def test_confirm_create_product(client: AsyncClient):
             "rating": 4.5,
             "phone": "13900034013",
         },
-        headers=headers,
+        headers=await platform_admin_headers(),
     )
 
     resp = await client.post(

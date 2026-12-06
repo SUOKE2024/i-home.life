@@ -15,6 +15,7 @@ from httpx import AsyncClient
 
 from app.models import escrow_trustee  # noqa: F401
 from app.models import procurement_enhanced  # noqa: F401
+from tests.admin_auth import platform_admin_headers
 
 
 async def _auth_headers(client: AsyncClient, phone: str = "13930040001") -> dict:
@@ -58,7 +59,7 @@ async def _create_escrow_payment(
     sup_resp = await client.post(
         "/api/procurement/suppliers",
         json={"name": f"托管供应商{idx}", "category": "flooring", "rating": 4.8, "address": "上海市"},
-        headers=headers,
+        headers=await platform_admin_headers(),
     )
     assert sup_resp.status_code == 201
     supplier_id = sup_resp.json()["id"]

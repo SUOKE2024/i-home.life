@@ -16,6 +16,8 @@ import json
 import pytest
 from httpx import AsyncClient
 
+from tests.admin_auth import platform_admin_headers
+
 
 async def _auth_headers(client: AsyncClient, phone: str) -> dict:
     resp = await client.post(
@@ -68,7 +70,7 @@ async def _create_supplier(
             "name": name, "category": category, "rating": rating,
             "styles": styles, "price_tier": price_tier,
         },
-        headers=headers,
+        headers=await platform_admin_headers(),
     )
     assert resp.status_code == 201, resp.text
     return resp.json()["id"]

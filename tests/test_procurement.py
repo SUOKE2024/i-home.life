@@ -5,6 +5,8 @@ import uuid
 import pytest
 from httpx import AsyncClient
 
+from tests.admin_auth import platform_admin_headers
+
 
 async def _register_and_login(client: AsyncClient, phone: str = "13900000010") -> tuple[str, dict]:
     resp = await client.post(
@@ -28,7 +30,7 @@ async def _create_supplier(client: AsyncClient, headers: dict, name: str = "测�
     resp = await client.post(
         "/api/procurement/suppliers",
         json={"name": name, "category": category, "rating": 4.5},
-        headers=headers,
+        headers=await platform_admin_headers(),
     )
     return resp.json()["id"]
 
@@ -414,7 +416,7 @@ async def test_non_admin_cannot_update_supplier(client: AsyncClient):
 @pytest.mark.asyncio
 async def test_create_supplier_with_showroom_panorama(client: AsyncClient):
     """创建供应商时可带实景展厅全景（透传）"""
-    token, headers = await _register_and_login(client, "13900000099")
+    headers = await _register_admin(client, "13900000099")
     resp = await client.post(
         "/api/procurement/suppliers",
         json={
