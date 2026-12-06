@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
@@ -542,14 +542,28 @@ async def oneclick_h5_login(
 # ═══════════════════════════════════════════
 
 
+def _is_https(request: Request) -> bool:
+    return request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
+
+
 @router.get("/wechat/authorize-url")
-async def wechat_authorize_url():
-    """生成微信扫码授权链接（state 防 CSRF，有效期 wechat_state_expire_seconds）。"""
+async def wechat_authorize_url(request: Request, response: Response):
+    """生成微信扫码授权链接，并把 state 绑定到本浏览器的 HttpOnly cookie（防登录 CSRF）。"""
     if not settings.wechat_oauth_enabled:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="微信登录功能已关闭")
     if not settings.wechat_app_id or not settings.wechat_redirect_uri:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="微信登录未配置 APPID/回调地址")
     state = wechat_oauth_service.create_oauth_state()
+    secure = _is_https(request)
+    response.set_cookie(
+        wechat_oauth_service.state_cookie_name(secure),
+        state,
+        max_age=settings.wechat_state_expire_seconds,
+        path="/",
+        secure=secure,
+        httponly=True,
+        samesite="lax",
+    )
     return {"url": wechat_oauth_service.build_authorize_url(state), "state": state}
 
 
@@ -557,17 +571,22 @@ async def wechat_authorize_url():
 async def wechat_login(
     data: WeChatLoginRequest,
     request: Request,
+    response: Response,
     db: AsyncSession = Depends(get_db),
 ):
-    """微信扫码回调登录：校验 state → code 换 openid → 建号/复用 → 签发 PASETO。
+    """微信扫码回调登录：校验并核销 state → code 换 openid → 建号/复用 → 签发 PASETO。
 
+    state 必须与发起扫码时下发给本浏览器的 cookie 一致且未被使用过，否则不去微信换 code。
     账号策略：openid 首登自动注册（role=homeowner、无手机号无密码），后续可
     走 /wechat/bind-phone 绑定手机号；昵称/头像仅首登写入（best-effort）。
     """
     if not settings.wechat_oauth_enabled:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="微信登录功能已关闭")
-    if not wechat_oauth_service.verify_oauth_state(data.state):
+    secure = _is_https(request)
+    cookie_name = wechat_oauth_service.state_cookie_name(secure)
+    if not await wechat_oauth_service.consume_oauth_state(db, data.state, request.cookies.get(cookie_name)):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="登录状态(state)校验失败或已过期，请重新扫码")
+    response.delete_cookie(cookie_name, path="/", secure=secure, httponly=True, samesite="lax")
 
     try:
         token_info = await wechat_oauth_service.exchange_code(data.code)

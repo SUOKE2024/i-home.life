@@ -133,6 +133,9 @@ from app.models.remediation_plan import RemediationPlan
 # 认证改造 v4.public — 刷新令牌会话（轮换 + 复用检测 + 族撤销）
 from app.models.refresh_token import RefreshToken
 
+# 微信扫码登录 state 一次性核销
+from app.models.wechat_oauth_state import WeChatOAuthStateUse
+
 __all__ = [
     "User",
     "Project",
@@ -294,6 +297,7 @@ __all__ = [
     "ProjectMember",
     "RemediationPlan",
     "RefreshToken",
+    "WeChatOAuthStateUse",
 ]
 
 
