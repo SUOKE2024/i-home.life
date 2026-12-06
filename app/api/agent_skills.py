@@ -22,6 +22,7 @@ from app.auth import get_current_user
 from app.config import get_settings
 from app.database import get_db
 from app.models.user import User
+from app.rbac import verify_project_access
 from app.services import agent_skill_service
 
 router = APIRouter(prefix="/agents/skills", tags=["AI Agent Skill 资产"])
@@ -130,6 +131,20 @@ def _serialize(skill) -> SkillItemResponse:
     )
 
 
+async def _authorize_owner_scope(
+    owner_scope: str, owner_id: str, current_user: User, db: AsyncSession,
+) -> None:
+    """写入前校验作用域归属：personal 须为本人，project 须为项目 owner/admin。
+
+    project 作用域 Skill 会注入该项目所有 Agent 执行（get_skill_for_injection），
+    不得由非项目 owner 写入。org 作用域的 admin 校验在 service 层。
+    """
+    if owner_scope == "personal" and owner_id != current_user.id:
+        raise HTTPException(status_code=403, detail="personal 作用域 owner_id 必须是当前用户")
+    if owner_scope == "project":
+        await verify_project_access(owner_id, current_user, db)
+
+
 # ── 端点 ──
 
 
@@ -159,8 +174,7 @@ async def create_skill(
     if not settings.agent_skill_enabled:
         raise HTTPException(status_code=503, detail="Skill 资产化功能未启用")
     owner_id = payload.owner_id or current_user.id
-    if payload.owner_scope == "personal" and owner_id != current_user.id:
-        raise HTTPException(status_code=403, detail="personal 作用域 owner_id 必须是当前用户")
+    await _authorize_owner_scope(payload.owner_scope, owner_id, current_user, db)
     try:
         skill = await agent_skill_service.create_skill(
             db,
@@ -175,7 +189,10 @@ async def create_skill(
             cost_tier=payload.cost_tier,
             acceptance_criteria=payload.acceptance_criteria,
             created_by=current_user.id,
+            is_admin=current_user.role == "admin",
         )
+    except agent_skill_service.SkillScopeForbidden as e:
+        raise HTTPException(status_code=403, detail=str(e))
     except Exception as e:
         # 唯一约束冲突等
         raise HTTPException(status_code=409, detail=f"创建失败：{e}")
@@ -235,10 +252,14 @@ async def share_skill(
     """授权共享 Skill（仅 owner）。share_scope=grant 时 grant_to 必填。"""
     if payload.share_scope == "grant" and not payload.grant_to:
         raise HTTPException(status_code=422, detail="share_scope=grant 时 grant_to 必填")
-    skill = await agent_skill_service.share_skill(
-        db, skill_id, current_user.id,
-        grant_to=payload.grant_to, share_scope=payload.share_scope,
-    )
+    try:
+        skill = await agent_skill_service.share_skill(
+            db, skill_id, current_user.id,
+            grant_to=payload.grant_to, share_scope=payload.share_scope,
+            is_admin=current_user.role == "admin",
+        )
+    except agent_skill_service.SkillScopeForbidden as e:
+        raise HTTPException(status_code=403, detail=str(e))
     if skill is None:
         raise HTTPException(status_code=404, detail="Skill 不存在或无权操作")
     return _serialize(skill)
@@ -289,12 +310,17 @@ async def import_skill(
     if not settings.agent_skill_enabled:
         raise HTTPException(status_code=503, detail="Skill 资产化功能未启用")
     owner_id = payload.owner_id or current_user.id
-    skill = await agent_skill_service.import_skill_pack(
-        db, payload.git_url,
-        owner_scope=payload.owner_scope,
-        owner_id=owner_id,
-        created_by=current_user.id,
-    )
+    await _authorize_owner_scope(payload.owner_scope, owner_id, current_user, db)
+    try:
+        skill = await agent_skill_service.import_skill_pack(
+            db, payload.git_url,
+            owner_scope=payload.owner_scope,
+            owner_id=owner_id,
+            created_by=current_user.id,
+            is_admin=current_user.role == "admin",
+        )
+    except agent_skill_service.SkillScopeForbidden as e:
+        raise HTTPException(status_code=403, detail=str(e))
     if skill is None:
         raise HTTPException(
             status_code=422,

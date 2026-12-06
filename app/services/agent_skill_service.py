@@ -11,8 +11,10 @@
 
 权限模型（对齐 CLAUDE.md 缓存隔离红线）：
 - owner（created_by 或 owner_id 在 personal 作用域）可读写
-- 非 owner：share_scope=org 全可见；share_scope=grant 且 share_grants 含 requester_id 可读
+- 非 owner：owner_scope=org 且 share_scope=org 且发布人（reviewed_by，缺省 created_by）
+  为 admin 时全可见；share_scope=grant 且 share_grants 含 requester_id 可读
 - promote_to_org：仅 role=admin 可操作
+- owner_scope=org 的创建/导入、share_scope=org 的共享：仅 admin（SkillScopeForbidden）
 
 设计约束：
 - 不引入 K8s/容器编排（FC 函数计算红线）
@@ -28,7 +30,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 import httpx
-from sqlalchemy import select, or_, and_
+from sqlalchemy import select, or_, and_, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
@@ -36,8 +38,29 @@ from app.models.agent_skill import (
     AgentSkill, SCOPE_PERSONAL, SCOPE_ORG, STATUS_DRAFT, STATUS_ACTIVE,
     STATUS_ARCHIVED, SHARE_NONE, SHARE_GRANT, SHARE_ORG,
 )
+from app.models.user import User
 
 logger = logging.getLogger(__name__)
+
+
+class SkillScopeForbidden(PermissionError):
+    """非 admin 试图写入 org 作用域或 org 共享范围（调用方转 403）。"""
+
+
+def _require_admin_for_org(scope: str, is_admin: bool) -> None:
+    if scope == SCOPE_ORG and not is_admin:
+        raise SkillScopeForbidden("仅 admin 可发布 org 级 Skill")
+
+
+def _org_published_clause():
+    """org 目录可见性：发布人（reviewed_by，缺省 created_by）当前须为 admin。"""
+    admin_ids = select(User.id).where(User.role == "admin")
+    return and_(
+        AgentSkill.share_scope == SHARE_ORG,
+        AgentSkill.owner_scope == SCOPE_ORG,
+        func.coalesce(AgentSkill.reviewed_by, AgentSkill.created_by).in_(admin_ids),
+    )
+
 
 # skill_pack 导入允许的字段白名单（防注入任意字段）
 _SKILL_PACK_ALLOWED_FIELDS = {
@@ -79,11 +102,14 @@ async def create_skill(
     cost_tier: str = "standard",
     acceptance_criteria: list | None = None,
     skill_pack_source: str | None = None,
+    is_admin: bool = False,
 ) -> AgentSkill:
     """创建一个新 Skill（status=draft）。
 
     owner_scope=personal 时 owner_id 应为 created_by（用户自己）。
+    owner_scope=org 仅 admin（否则 SkillScopeForbidden，不落库）。
     """
+    _require_admin_for_org(owner_scope, is_admin)
     skill = AgentSkill(
         id=_gen_id(),
         name=name,
@@ -124,20 +150,28 @@ async def get_skill(
     skill = result.scalar_one_or_none()
     if skill is None:
         return None
-    if not _can_read(skill, requester_id):
-        return None
-    return skill
+    if _can_read(skill, requester_id):
+        return skill
+    if await _is_org_published(db, skill):
+        return skill
+    return None
+
+
+async def _is_org_published(db: AsyncSession, skill: AgentSkill) -> bool:
+    """与 list_skills 的 _org_published_clause 同口径。"""
+    if skill.share_scope != SHARE_ORG or skill.owner_scope != SCOPE_ORG:
+        return False
+    publisher_id = skill.reviewed_by or skill.created_by
+    result = await db.execute(select(User.role).where(User.id == publisher_id))
+    return result.scalar_one_or_none() == "admin"
 
 
 def _can_read(skill: AgentSkill, requester_id: str) -> bool:
-    """权限校验：requester 是否可读该 Skill。"""
+    """权限校验：requester 是否可读该 Skill（org 目录可见性见 _is_org_published）。"""
     # owner 可读
     if skill.created_by == requester_id:
         return True
     if skill.owner_scope == SCOPE_PERSONAL and skill.owner_id == requester_id:
-        return True
-    # org 级全可见
-    if skill.share_scope == SHARE_ORG:
         return True
     # grant 授权
     if skill.share_scope == SHARE_GRANT:
@@ -163,7 +197,7 @@ async def list_skills(
     grants_contains = AgentSkill.share_grants.like(f'%"{requester_id}"%')
     visibility = or_(
         AgentSkill.created_by == requester_id,
-        and_(AgentSkill.share_scope == SHARE_ORG, AgentSkill.owner_scope == SCOPE_ORG),
+        _org_published_clause(),
         and_(AgentSkill.share_scope == SHARE_GRANT, grants_contains),
     )
     conds.append(visibility)
@@ -253,9 +287,13 @@ async def delete_skill(
 
 async def share_skill(
     db: AsyncSession, skill_id: str, requester_id: str,
-    grant_to: list[str], share_scope: str = SHARE_GRANT,
+    grant_to: list[str], share_scope: str = SHARE_GRANT, is_admin: bool = False,
 ) -> AgentSkill | None:
-    """授权共享 Skill（仅 owner）。share_scope=grant 时 grant_to 必填。"""
+    """授权共享 Skill（仅 owner）。share_scope=grant 时 grant_to 必填。
+
+    share_scope=org 仅 admin（否则 SkillScopeForbidden，不改写任何记录）。
+    """
+    _require_admin_for_org(share_scope, is_admin)
     stmt = select(AgentSkill).where(
         AgentSkill.id == skill_id,
         AgentSkill.deleted_at.is_(None),
@@ -370,14 +408,17 @@ async def import_skill_pack(
     owner_scope: str,
     owner_id: str,
     created_by: str,
+    is_admin: bool = False,
 ) -> AgentSkill | None:
     """从 git raw URL 导入 Skill 包（fetch JSON，字段白名单解析）。
 
     失败返回 None（调用方转 422 诚实报错，不伪造）。
+    owner_scope=org 仅 admin（拉取 URL 前即 SkillScopeForbidden）。
     """
     settings = get_settings()
     if not settings.agent_skill_enabled:
         return None
+    _require_admin_for_org(owner_scope, is_admin)
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
             resp = await client.get(git_url)
