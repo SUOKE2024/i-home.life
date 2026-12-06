@@ -2,14 +2,15 @@
 
 链路：
   1. `create_oauth_state` + `build_authorize_url` 生成扫码授权链接（前端整页跳转）
-  2. 微信回调携带 code + state → 后端 `verify_oauth_state` 防 CSRF
+  2. 微信回调携带 code + state → 后端 `consume_oauth_state` 防 CSRF（签名 + 浏览器绑定 + 一次性核销）
   3. `exchange_code` 用 code 换 access_token + openid / unionid
   4. `fetch_userinfo` 拉取昵称/头像（snsapi_login scope，尽力而为，失败不影响登录）
 
 安全约束：
   - AppSecret 仅从 env 注入（settings.wechat_app_secret），任何日志/异常均不得携带；
-  - state 为 HMAC-SHA256 签名的 nonce+exp（密钥复用 PASETO 主密钥），无状态、
-    有有效期，防 CSRF 与重放；
+  - state 为 HMAC-SHA256 签名的 nonce+exp（密钥复用 PASETO 主密钥），有有效期；
+    签名只证明「本服务签发」，authorize-url 是公开端点、谁都能领到合法 state，
+    因此 state 还必须等于发起扫码时下发给该浏览器的 HttpOnly cookie，且 nonce 首次交换即核销；
   - 微信侧返回结构不信任：openid 缺失即失败，nickname 清洗后入库。
 """
 import base64
@@ -18,11 +19,16 @@ import hmac
 import logging
 import time
 import uuid
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
 import httpx
+from sqlalchemy import delete
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
+from app.models.wechat_oauth_state import WeChatOAuthStateUse
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -51,20 +57,57 @@ def create_oauth_state() -> str:
     return f"{encoded}.{_sign_payload(payload)}"
 
 
-def verify_oauth_state(state: str) -> bool:
-    """校验 state 签名与有效期。任何格式错误均返回 False（不抛异常细节，防探测）。"""
+def _parse_oauth_state(state: str) -> tuple[str, int] | None:
+    """校验签名与有效期，返回 (nonce, exp_ts)；任何格式错误均返回 None（不抛异常细节，防探测）。"""
     try:
         encoded, sig = state.rsplit(".", 1)
         padded = encoded + "=" * (-len(encoded) % 4)
         payload = base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
-        nonce, exp_ts = payload.split(".", 1)
+        nonce, exp_raw = payload.split(".", 1)
         if len(nonce) != 32:
-            return False
+            return None
+        exp_ts = int(exp_raw)
+        if not hmac.compare_digest(sig.encode("utf-8"), _sign_payload(payload).encode("utf-8")):
+            return None
     except Exception:
+        return None
+    if exp_ts < int(time.time()):
+        return None
+    return nonce, exp_ts
+
+
+def verify_oauth_state(state: str) -> bool:
+    """仅校验 state 签名与有效期（不含浏览器绑定与核销，登录必须走 consume_oauth_state）。"""
+    return _parse_oauth_state(state) is not None
+
+
+def state_cookie_name(secure: bool) -> str:
+    """浏览器绑定 cookie 名；https 下用 __Host- 前缀，防同站子域写入覆盖。"""
+    return "__Host-wechat_oauth_state" if secure else "wechat_oauth_state"
+
+
+async def consume_oauth_state(db: AsyncSession, state: str, bound_state: str | None) -> bool:
+    """登录前置校验：签名有效 + 与本浏览器绑定 cookie 一致 + nonce 首次使用。
+
+    核销在本函数内提交，必须先于 exchange_code 发生；同一 nonce 并发提交时由主键唯一约束
+    只放行一个请求。返回 False 时调用方不得再用 code 去微信换取身份。
+    """
+    if not bound_state or not hmac.compare_digest(bound_state.encode("utf-8"), state.encode("utf-8")):
         return False
-    if not hmac.compare_digest(sig, _sign_payload(payload)):
+    parsed = _parse_oauth_state(state)
+    if parsed is None:
         return False
-    return int(exp_ts) >= int(time.time())
+    nonce, exp_ts = parsed
+    # 清理留 60s 余量：_parse_oauth_state 按整秒判过期，行不得早于其 state 失效前被删
+    purge_before = datetime.now(timezone.utc) - timedelta(seconds=60)
+    await db.execute(delete(WeChatOAuthStateUse).where(WeChatOAuthStateUse.expires_at < purge_before))
+    db.add(WeChatOAuthStateUse(nonce=nonce, expires_at=datetime.fromtimestamp(exp_ts, tz=timezone.utc)))
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        return False
+    return True
 
 
 def build_authorize_url(state: str) -> str:

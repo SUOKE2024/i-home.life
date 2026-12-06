@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { wechatLogin } from '../lib/api'
+import { wechatLogin, WECHAT_OAUTH_STATE_KEY } from '../lib/api'
 
 // 与登录页 DEMO_ACCOUNTS landing 口径一致：业主/管理员回 WebApp，其余直达控制台模块
 const LANDING_BY_ROLE = {
@@ -28,8 +28,16 @@ export default function WeChatCallback() {
     const params = new URLSearchParams(window.location.search)
     const code = params.get('code')
     const state = params.get('state')
+    const startedState = sessionStorage.getItem(WECHAT_OAUTH_STATE_KEY)
+    sessionStorage.removeItem(WECHAT_OAUTH_STATE_KEY)
     if (!code || !state) {
       setStatus('微信登录失败：缺少回调参数，正在返回登录页…')
+      setTimeout(() => navigate('/auth'), 2500)
+      return
+    }
+    // 只交换本标签页发起的扫码回调，防止他人构造的回调链接把本浏览器登录进对方账号
+    if (!startedState || startedState !== state) {
+      setStatus('微信登录失败：本次回调不是由当前浏览器发起，请重新扫码，正在返回登录页…')
       setTimeout(() => navigate('/auth'), 2500)
       return
     }

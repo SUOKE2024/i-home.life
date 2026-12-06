@@ -22,6 +22,13 @@ def _enable_wechat(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(get_settings(), "wechat_redirect_uri", "https://i-home.life/wechat-callback")
 
 
+async def _start_flow(client: AsyncClient) -> str:
+    """模拟浏览器发起扫码：领取 state，同时让 client 保存绑定 cookie。"""
+    resp = await client.get("/api/auth/wechat/authorize-url")
+    assert resp.status_code == 200
+    return resp.json()["state"]
+
+
 def _auth_header(token: str) -> dict:
     return {"Authorization": f"Bearer {token}"}
 
@@ -69,7 +76,7 @@ async def test_wechat_login_creates_and_reuses_user(client: AsyncClient, db_sess
     monkeypatch.setattr(wechat_oauth_service, "exchange_code", fake_exchange)
     monkeypatch.setattr(wechat_oauth_service, "fetch_userinfo", fake_userinfo)
 
-    state1 = wechat_oauth_service.create_oauth_state()
+    state1 = await _start_flow(client)
     resp = await client.post(
         "/api/auth/wechat/login", json={"code": "code-1", "state": state1}
     )
@@ -82,7 +89,7 @@ async def test_wechat_login_creates_and_reuses_user(client: AsyncClient, db_sess
     first_id = data["user"]["id"]
 
     # 同 openid 二次登录复用同一账号
-    state2 = wechat_oauth_service.create_oauth_state()
+    state2 = await _start_flow(client)
     resp2 = await client.post(
         "/api/auth/wechat/login", json={"code": "code-2", "state": state2}
     )
@@ -108,7 +115,7 @@ async def test_wechat_login_exchange_error(client: AsyncClient, monkeypatch):
     monkeypatch.setattr(wechat_oauth_service, "exchange_code", fake_exchange)
     resp = await client.post(
         "/api/auth/wechat/login",
-        json={"code": "bad", "state": wechat_oauth_service.create_oauth_state()},
+        json={"code": "bad", "state": await _start_flow(client)},
     )
     assert resp.status_code == 502
 
@@ -123,7 +130,7 @@ async def test_wechat_login_missing_openid(client: AsyncClient, monkeypatch):
     monkeypatch.setattr(wechat_oauth_service, "exchange_code", fake_exchange)
     resp = await client.post(
         "/api/auth/wechat/login",
-        json={"code": "c", "state": wechat_oauth_service.create_oauth_state()},
+        json={"code": "c", "state": await _start_flow(client)},
     )
     assert resp.status_code == 502
 
@@ -143,7 +150,7 @@ async def test_wechat_nickname_sanitized(client: AsyncClient, db_session, monkey
 
     resp = await client.post(
         "/api/auth/wechat/login",
-        json={"code": "c", "state": wechat_oauth_service.create_oauth_state()},
+        json={"code": "c", "state": await _start_flow(client)},
     )
     assert resp.status_code == 200
     assert resp.json()["user"]["name"] == "昵称带控制符"

@@ -228,6 +228,9 @@ export async function demoLogin(phone = DEMO_ACCOUNTS[0].phone) {
 // 微信开放平台「网站应用」扫码登录
 // ──────────────────────────────────────────────────────────────
 
+/** 本标签页发起扫码时记录的 state；回调页只接受与之相同的 state。 */
+export const WECHAT_OAUTH_STATE_KEY = 'wechat_oauth_state'
+
 /** 获取微信扫码授权链接（后端签发防 CSRF state，前端整页跳转） */
 export async function wechatAuthorizeUrl() {
   return request('/api/auth/wechat/authorize-url')
