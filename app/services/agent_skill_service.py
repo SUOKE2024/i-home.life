@@ -26,6 +26,7 @@ import logging
 import uuid
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from sqlalchemy import select, or_, and_
@@ -36,6 +37,7 @@ from app.models.agent_skill import (
     AgentSkill, SCOPE_PERSONAL, SCOPE_ORG, STATUS_DRAFT, STATUS_ACTIVE,
     STATUS_ARCHIVED, SHARE_NONE, SHARE_GRANT, SHARE_ORG,
 )
+from app.services.safe_http import public_only_async_transport
 
 logger = logging.getLogger(__name__)
 
@@ -378,8 +380,11 @@ async def import_skill_pack(
     settings = get_settings()
     if not settings.agent_skill_enabled:
         return None
+    if urlsplit(git_url).scheme.lower() != "https":
+        logger.warning("skill_pack_rejected_scheme: url=%s", git_url)
+        return None
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with httpx.AsyncClient(timeout=15.0, transport=public_only_async_transport()) as client:
             resp = await client.get(git_url)
             if resp.status_code != 200:
                 logger.warning("skill_pack_fetch_failed: status=%s url=%s", resp.status_code, git_url)

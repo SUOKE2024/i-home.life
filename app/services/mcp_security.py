@@ -25,14 +25,23 @@ _DESCRIPTION_MAX_LEN = 800
 _REDACTED = "***REDACTED***"
 
 
-def _is_unsafe_ip(ip: str) -> bool:
-    """判断单个 IP 是否属于私有/回环/链路本地等不安全网段。"""
+def is_unsafe_ip(ip: str) -> bool:
+    """判断单个 IP 是否属于私有/回环/链路本地/CGNAT/组播等非公网网段。
+
+    100.64.0.0/10（含阿里云元数据 100.100.100.200）不属于 is_private，需靠 is_global 拦截；
+    IPv4-mapped IPv6（::ffff:127.0.0.1）先还原为 IPv4 再判断。
+    """
     try:
-        addr = ipaddress.ip_address(ip.strip())
+        addr = ipaddress.ip_address(ip.strip().split("%", 1)[0])
     except ValueError:
         # 无法解析为合法 IP → 保守判为不安全
         return True
-    return bool(addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_reserved)
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return bool(
+        not addr.is_global or addr.is_private or addr.is_loopback or addr.is_link_local
+        or addr.is_reserved or addr.is_multicast or addr.is_unspecified
+    )
 
 
 def is_ssrf_unsafe_url(url: str) -> bool:
@@ -59,7 +68,7 @@ def is_ssrf_unsafe_url(url: str) -> bool:
     # hostname 本身就是 IP（如 8.8.8.8 / ::1）→ 直接判断
     try:
         addr = ipaddress.ip_address(hostname.strip("[]"))
-        return _is_unsafe_ip(str(addr))
+        return is_unsafe_ip(str(addr))
     except ValueError:
         pass
 
@@ -71,7 +80,7 @@ def is_ssrf_unsafe_url(url: str) -> bool:
         return True
     if not infos:
         return True
-    return any(_is_unsafe_ip(info[4][0]) for info in infos)
+    return any(is_unsafe_ip(info[4][0]) for info in infos)
 
 
 def validate_tool_description(description: str) -> tuple[bool, str]:

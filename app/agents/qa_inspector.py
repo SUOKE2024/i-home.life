@@ -25,6 +25,7 @@ from PIL import Image, ImageDraw, ImageFont
 from app.agents.base import BaseAgent, PROVIDER_REGISTRY
 from app.config import get_settings
 from app.services.agent_tool_registry import tool_registry
+from app.services.safe_http import public_only_transport
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -151,10 +152,11 @@ def _fetch_image_bytes(url: str) -> tuple[bytes, str]:
         mime = header[5:].split(";")[0] or "image/png"
         return base64.b64decode(b64data), mime
     if url.startswith(("http://", "https://")):
-        resp = httpx.get(url, timeout=30.0, follow_redirects=True)
-        resp.raise_for_status()
-        mime = resp.headers.get("content-type", "image/jpeg")
-        return resp.content, mime
+        with httpx.Client(transport=public_only_transport(), timeout=30.0, follow_redirects=True) as client:
+            resp = client.get(url)
+            resp.raise_for_status()
+            mime = resp.headers.get("content-type", "image/jpeg")
+            return resp.content, mime
     raise ValueError(f"不支持的图片 URL: {url}")
 
 
