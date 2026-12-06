@@ -1082,10 +1082,9 @@ async def websocket_endpoint(websocket: WebSocket, project_id: str):  # noqa: C9
     客户端通过 query 参数传递 token: ws://host/ws/{project_id}?token=xxx
     """
     import logging
-    from sqlalchemy import select as sql_select
     from app.auth.paseto_handler import verify_token, TokenExpiredError, TokenInvalidError
     from app.database import async_session
-    from app.models.project import Project
+    from app.rbac import authorize_project_socket
     from app.ws import ws_manager
 
     logger = logging.getLogger(__name__)
@@ -1106,21 +1105,16 @@ async def websocket_endpoint(websocket: WebSocket, project_id: str):  # noqa: C9
         return
 
     user_id = payload.get("sub")
-    user_role = payload.get("role", "homeowner")
     if not user_id:
         await websocket.close(code=4001, reason="令牌格式无效")
         return
 
-    # ── 项目归属校验: 防止越权连接任意项目 WS ──
+    # ── 项目归属校验: 防止越权连接任意项目 WS（角色取库内当前值，不信任令牌 role claim） ──
     async with async_session() as db:
-        result = await db.execute(sql_select(Project).where(Project.id == project_id))
-        project = result.scalar_one_or_none()
-        if not project:
-            await websocket.close(code=4004, reason="项目不存在")
-            return
-        if user_role != "admin" and project.owner_id != user_id:
-            await websocket.close(code=4003, reason="无权访问此项目")
-            return
+        user_role, close_code, close_reason = await authorize_project_socket(db, user_id, project_id)
+    if user_role is None:
+        await websocket.close(code=close_code, reason=close_reason)
+        return
 
     await ws_manager.connect(websocket, project_id)
     # 认证成功后通知客户端
@@ -1129,8 +1123,30 @@ async def websocket_endpoint(websocket: WebSocket, project_id: str):  # noqa: C9
         "user_id": user_id,
         "role": user_role,
     })
+
+    import asyncio
+    from app.ws import REAUTH_INTERVAL
+
+    authz: dict[str, str | None] = {"role": user_role}
+
+    async def _reauthorize_periodically() -> None:
+        # 长连接期间角色/状态可能被改：周期按库内当前值重新鉴权，失效即断开。
+        # 转发路径只读 authz，不做 DB I/O（客户端断开会取消处理协程，查询中途被取消会损坏连接）。
+        while True:
+            await asyncio.sleep(REAUTH_INTERVAL)
+            try:
+                async with async_session() as db:
+                    role, code, reason = await authorize_project_socket(db, user_id, project_id)
+            except Exception as e:
+                logger.warning(f"WebSocket 重新鉴权失败: project={project_id}, user={user_id}, error={e}")
+                continue
+            authz["role"] = role
+            if role is None:
+                await websocket.close(code=code, reason=reason)
+                return
+
+    reauth_task = asyncio.create_task(_reauthorize_periodically())
     try:
-        import asyncio
         import json as _json
         from app.ws import RECEIVE_TIMEOUT, PONG_TIMEOUT
         while True:
@@ -1164,9 +1180,11 @@ async def websocket_endpoint(websocket: WebSocket, project_id: str):  # noqa: C9
                     # 服务端主动 ping 的回复，无需处理
                     continue
                 payload_data = msg.get("data", {})
+                if authz["role"] is None:
+                    break
                 # 注入发送者信息
                 payload_data["_sender_id"] = user_id
-                payload_data["_sender_role"] = user_role
+                payload_data["_sender_role"] = authz["role"]
                 await ws_manager.broadcast_to_project(project_id, event, payload_data)
             except _json.JSONDecodeError:
                 await ws_manager.send_to(websocket, "error", {"message": "消息格式无效，需为合法 JSON"})
@@ -1178,4 +1196,5 @@ async def websocket_endpoint(websocket: WebSocket, project_id: str):  # noqa: C9
     except Exception as e:
         logger.error(f"WebSocket 异常断开: project={project_id}, user={user_id}, error={e}")
     finally:
+        reauth_task.cancel()
         ws_manager.disconnect(websocket)

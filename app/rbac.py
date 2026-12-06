@@ -103,6 +103,32 @@ async def verify_project_access(
     )
 
 
+async def authorize_project_socket(
+    db: AsyncSession, user_id: str, project_id: str,
+) -> tuple[str | None, int, str]:
+    """WebSocket 项目鉴权：admin 或项目 owner（与 verify_project_access 同语义）。
+
+    角色与账户状态取库内当前值——不读令牌 role claim（改角色不撤销在途令牌），
+    也不读 get_current_user 的 30s 进程内用户缓存。
+    返回 (库内角色, 0, "")；拒绝时返回 (None, 关闭码, 原因)。
+    """
+    user: User | None = (
+        await db.execute(select(User).where(User.id == user_id))
+    ).scalar_one_or_none()
+    if user is None or not user.is_active:
+        return None, 4001, "用户不存在或已禁用"
+
+    project: Project | None = (
+        await db.execute(select(Project).where(Project.id == project_id))
+    ).scalar_one_or_none()
+    if project is None:
+        return None, 4004, "项目不存在"
+
+    if user.role != "admin" and project.owner_id != user.id:
+        return None, 4003, "无权访问此项目"
+    return user.role, 0, ""
+
+
 async def verify_project_chat_access(
     project_id: str,
     current_user: User = Depends(get_current_user),

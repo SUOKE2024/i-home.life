@@ -33,6 +33,7 @@ def _json_serialize(obj):
 # 心跳配置
 RECEIVE_TIMEOUT = 300  # 无活动 5 分钟后发送 ping 探测
 PONG_TIMEOUT = 30  # ping 探测后 30 秒无回复则断开
+REAUTH_INTERVAL = 30  # 已连接期间按库内角色/状态重新鉴权的周期（与 HTTP 用户缓存 TTL 一致）
 
 
 class ConnectionManager:

@@ -29,6 +29,7 @@ from app.config import get_settings
 from app.database import get_db, async_session
 from app.models.user import User
 from app.models.project import Project
+from app.rbac import authorize_project_socket
 from app.services.voice_realtime_service import voice_session_manager, VoiceRealtimeSession
 from app.services.agent_tool_registry import tool_registry
 from app.services.reply_templates import ReplyTemplates
@@ -557,6 +558,14 @@ async def _qwen_events_to_client(  # noqa: C901
                     # _user_id: 语音编排工具（launch_agent_task 等）定位用户任务
                     # v1.4.0: _agent_id 供审计可还原（借鉴 YC QM 的"可还原"治理）
                     async with async_session() as _tool_db:
+                        # 长连接期间角色/状态可能被改：项目作用域工具执行前按库内当前值重新鉴权
+                        if session.project_id:
+                            role, close_code, close_reason = await authorize_project_socket(
+                                _tool_db, user_id, session.project_id,
+                            )
+                            if role is None:
+                                await websocket.close(code=close_code, reason=close_reason)
+                                return
                         result = await tool_registry.execute(
                             func_name, args,
                             _db=_tool_db, _project_id=session.project_id or "",
@@ -849,7 +858,6 @@ async def voice_realtime_websocket(websocket: WebSocket):  # noqa: C901
         return
 
     user_id = payload.get("sub")
-    user_role = payload.get("role", "homeowner")
     project_id = websocket.query_params.get("project_id")
     # 场景画像：default/site/support/elderly，决定 model/turn_detection/audio_prompt
     # 借鉴 Qwen-Audio-3.0-Realtime 场景化能力（工地双工 / 客服共情 / 养老陪伴）
@@ -859,17 +867,13 @@ async def voice_realtime_websocket(websocket: WebSocket):  # noqa: C901
         await websocket.close(code=4001, reason="令牌格式无效")
         return
 
-    # ── 项目归属校验: 若指定 project_id 必须验证用户对该项目的访问权限 ──
+    # ── 项目归属校验: 若指定 project_id 必须验证用户对该项目的访问权限（角色取库内当前值） ──
     if project_id:
         async with async_session() as db:
-            result = await db.execute(select(Project).where(Project.id == project_id))
-            project = result.scalar_one_or_none()
-            if not project:
-                await websocket.close(code=4004, reason="项目不存在")
-                return
-            if user_role != "admin" and project.owner_id != user_id:
-                await websocket.close(code=4003, reason="无权访问此项目")
-                return
+            user_role, close_code, close_reason = await authorize_project_socket(db, user_id, project_id)
+        if user_role is None:
+            await websocket.close(code=close_code, reason=close_reason)
+            return
 
     # 创建并连接会话
     session = voice_session_manager.create_session(user_id, project_id, scenario)
