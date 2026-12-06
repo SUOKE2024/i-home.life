@@ -17,6 +17,7 @@ from starlette.routing import Mount
 from app.models import procurement_enhanced  # noqa: F401
 from app.main import app
 from app.api import procurement_enhanced as procurement_enhanced_api
+from tests.admin_auth import platform_admin_headers
 
 # 确保增强路由已注册
 _enhanced_registered = any(
@@ -103,7 +104,7 @@ async def _create_bom_and_suppliers(
     supp_resp = await client.post(
         "/api/procurement/suppliers",
         json={"name": "IDOR测试供应商", "category": "idor-test", "rating": 4.5, "address": "上海市"},
-        headers=headers,
+        headers=await platform_admin_headers(),
     )
     assert supp_resp.status_code == 201, supp_resp.text
 

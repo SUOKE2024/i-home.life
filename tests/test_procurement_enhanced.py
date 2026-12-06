@@ -8,6 +8,7 @@ from starlette.routing import Mount
 from app.models import procurement_enhanced  # noqa: F401
 from app.main import app
 from app.api import procurement_enhanced as procurement_enhanced_api
+from tests.admin_auth import platform_admin_headers
 
 # 临时注册增强路由（主代理后续会在 app/main.py 中正式注册）
 # 注意：必须注册在 StaticFiles mount 之前，否则会被静态文件拦截返回 405
@@ -104,7 +105,7 @@ async def _create_suppliers(client: AsyncClient, headers: dict, category: str = 
         resp = await client.post(
             "/api/procurement/suppliers",
             json={"name": name, "category": category, "rating": rating, "address": "上海市"},
-            headers=headers,
+            headers=await platform_admin_headers(),
         )
         supplier_ids.append(resp.json()["id"])
     return supplier_ids
