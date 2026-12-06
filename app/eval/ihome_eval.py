@@ -26,7 +26,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
+import uuid
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -699,6 +701,52 @@ class IHomeEvalRunner:
         return round(ok / len(budget) * 100, 2)
 
 
+REPORTS_DIR_NAME = "reports"
+
+
+def report_filename_from_output_path(output_path: str) -> str:
+    """output_path 只接受 ``reports/<文件名>``，返回文件名；否则 ValueError。
+
+    不接受绝对路径、``..``、子目录：报告只能落在工作目录下固定的 reports/ 内。
+    """
+    parts = output_path.split("/")
+    if len(parts) != 2 or parts[0] != REPORTS_DIR_NAME or parts[1] in ("", ".", ".."):
+        raise ValueError("output_path 仅允许 reports/<文件名>（不支持绝对路径、子目录与 ..）")
+    return parts[1]
+
+
+def write_report_file(output_path: str, content: str) -> str:
+    """把报告写入 reports/<文件名>，返回实际写入的相对路径。
+
+    reports/ 目录句柄只打开一次（O_NOFOLLOW，自身为符号链接即拒绝），后续创建临时文件与
+    原子替换均相对该句柄进行：目标处已有的符号链接/硬链接只会被替换掉，不会被跟随写穿。
+    """
+    name = report_filename_from_output_path(output_path)
+    try:
+        os.mkdir(REPORTS_DIR_NAME)
+    except FileExistsError:
+        pass
+    dir_fd = os.open(REPORTS_DIR_NAME, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        tmp_name = f".{name}.{uuid.uuid4().hex}.tmp"
+        fd = os.open(
+            tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=dir_fd,
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(content)
+            os.replace(tmp_name, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        except BaseException:
+            try:
+                os.unlink(tmp_name, dir_fd=dir_fd)
+            except FileNotFoundError:
+                pass
+            raise
+    finally:
+        os.close(dir_fd)
+    return f"{REPORTS_DIR_NAME}/{name}"
+
+
 def run_ihome_eval(
     traces: list[dict] | None = None,
     baseline: str = "full_system",
@@ -709,7 +757,7 @@ def run_ihome_eval(
     Args:
         traces: 轨迹列表（None 则从 harness 拉取）
         baseline: baseline 标签
-        output_path: 报告落盘路径（如 reports/ihome_eval_report.json）
+        output_path: 报告落盘路径，仅允许 reports/<文件名>（如 reports/ihome_eval_report.json）
     """
     if not settings.eval_enabled:
         logger.info("ihome_eval: eval_enabled=False，跳过评估")
@@ -721,10 +769,8 @@ def run_ihome_eval(
     report = runner.run(traces=traces)
     if output_path:
         try:
-            out = Path(output_path)
-            out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text(report.to_json(), encoding="utf-8")
-            logger.info("ihome_eval: 报告已写入 %s", output_path)
+            written = write_report_file(output_path, report.to_json())
+            logger.info("ihome_eval: 报告已写入 %s", written)
         except Exception as e:
             logger.warning("ihome_eval: 报告落盘失败: %s", e)
     return report
