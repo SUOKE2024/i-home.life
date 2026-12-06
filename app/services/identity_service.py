@@ -24,6 +24,9 @@ settings = get_settings()
 class IdentityProvider:
     """第三方身份核验接口抽象"""
 
+    # 仅真实第三方核验结果可作为自动审核通过依据；新增服务商须显式声明
+    authoritative: bool = False
+
     async def verify_id_card(self, real_name: str, id_card: str) -> dict:
         """核验身份证号码与姓名是否匹配
         Returns: {"verified": bool, "provider": str, "detail": dict}
@@ -35,6 +38,8 @@ class AliyunIdentityProvider(IdentityProvider):
     """阿里云身份证实名认证"""
     # 阿里云身份证二要素核验 API
     # https://market.aliyun.com/products/57000002/cmapi00047270.html
+
+    authoritative = True
 
     async def verify_id_card(self, real_name: str, id_card: str) -> dict:
         try:
@@ -63,15 +68,14 @@ class AliyunIdentityProvider(IdentityProvider):
 
 
 class MockIdentityProvider(IdentityProvider):
-    """本地 Mock 核验（无第三方 API Key 时使用）"""
+    """本地 Mock 核验（无第三方 API Key 时使用）——仅做格式预检，不构成身份核验，须人工审核"""
 
     async def verify_id_card(self, real_name: str, id_card: str) -> dict:
-        # 模拟核验：身份证号格式基本校验
         valid = len(id_card) in (15, 18) and len(real_name) >= 2
         return {
-            "verified": valid,
+            "verified": False,
             "provider": "mock",
-            "detail": {"mock": True, "format_valid": valid},
+            "detail": {"mock": True, "format_valid": valid, "requires_manual_review": True},
         }
 
 
@@ -155,8 +159,8 @@ async def submit_verification(
         existing.third_party_provider = verify_result["provider"]
         existing.third_party_result = json.dumps(verify_result["detail"], ensure_ascii=False)
 
-        # 如果第三方自动核验通过 + 业主角色，可自动审核通过
-        if verify_result["verified"] and user.role == "homeowner":
+        # 真实第三方核验通过 + 业主角色，可自动审核通过；未配置服务商时保持 pending 待管理员审核
+        if provider.authoritative and verify_result["verified"] and user.role == "homeowner":
             existing.status = "approved"
             existing.verified_at = datetime.now(timezone.utc)
             user.is_verified = True
