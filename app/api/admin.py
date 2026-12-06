@@ -108,7 +108,9 @@ async def update_user_role(
     user = await _svc_update_user_role(db, user_id, data.role, data.sub_role)
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在")
-
+    # 改角色后清除用户缓存，否则 get_current_user 在 TTL 内仍返回旧角色
+    from app.auth import invalidate_user_cache
+    invalidate_user_cache(user.id)
     return UserResponse.model_validate(user)
 
 
