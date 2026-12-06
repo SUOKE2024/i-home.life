@@ -11,12 +11,13 @@ import logging
 import time
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from app.auth import get_current_user
 from app.config import get_settings
 from app.database import get_db
 from app.eval import IHomeEvalRunner, IHomeEvalReport, IHomeEvalDimension, DIMENSION_BENCHMARKS
+from app.eval.ihome_eval import report_filename_from_output_path, write_report_file
 from app.models.user import User
 from app.rbac import require_admin
 
@@ -27,7 +28,14 @@ settings = get_settings()
 
 class EvalRunRequest(BaseModel):
     baseline: str = "full_system"  # base_llm | keyword | full_system | mock
-    output_path: str | None = None  # 落盘路径，如 reports/ihome_eval_report.json
+    output_path: str | None = None  # 落盘路径，仅允许 reports/<文件名>，如 reports/ihome_eval_report.json
+
+    @field_validator("output_path")
+    @classmethod
+    def _check_output_path(cls, v: str | None) -> str | None:
+        if v:
+            report_filename_from_output_path(v)
+        return v
 
 
 class LlmJudgeRequest(BaseModel):
@@ -137,10 +145,7 @@ async def run_eval(
     report = await _build_report(db, request.baseline)
     if request.output_path:
         try:
-            from pathlib import Path
-            out = Path(request.output_path)
-            out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text(report.to_json(), encoding="utf-8")
+            write_report_file(request.output_path, report.to_json())
         except Exception as e:
             logger.warning("eval_report_write_failed: %s", e)
     try:
