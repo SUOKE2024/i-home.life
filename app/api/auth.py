@@ -54,6 +54,8 @@ from app.services.webauthn_service import (
     webauthn_login_complete,
 )
 from app.services.audit_log_service import log_audit_event
+from app.middleware.client_ip import get_client_ip
+from app.middleware.rate_limit import clear_login_attempts, reserve_login_attempt
 
 from app.config import get_settings
 
@@ -86,11 +88,7 @@ async def _issue_and_persist(db: AsyncSession, user: User) -> dict:
 
 def _client_ip(request: Request) -> str:
     """从请求中提取客户端 IP（兼容反向代理）"""
-    # X-Forwarded-For: client, proxy1, proxy2 — 取第一个
-    xff = request.headers.get("x-forwarded-for")
-    if xff:
-        return xff.split(",")[0].strip()
-    return request.client.host if request.client else ""
+    return get_client_ip(request)
 
 
 # ═══════════════════════════════════════════
@@ -162,6 +160,7 @@ async def register(
         200: {"description": "登录成功"},
         400: {"description": "请求参数无效"},
         401: {"description": "手机号或密码错误"},
+        429: {"description": "该账户登录失败次数过多，暂时锁定"},
     },
     tags=["认证"],
 )
@@ -170,12 +169,21 @@ async def login(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ):
+    retry_after = reserve_login_attempt(data.phone)
+    if retry_after:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="登录失败次数过多，请稍后再试",
+            headers={"Retry-After": str(retry_after)},
+        )
+
     user = await authenticate_user(db, data.phone, data.password)
     if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="手机号或密码错误",
         )
+    clear_login_attempts(data.phone)
 
     pair = await _issue_and_persist(db, user)
 

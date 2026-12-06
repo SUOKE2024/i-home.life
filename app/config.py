@@ -421,11 +421,14 @@ class Settings(BaseSettings):
 
     # ── API 速率限制（v1.2.1）──
     # 基于内存滑动窗口，按 IP 限流；认证端点独立配额防暴力破解
+    # 客户端 IP 仅信任回环反代写入的 X-Real-IP（见 app/middleware/client_ip.py）
     rate_limit_enabled: bool = True              # 全局开关，关闭时直接放行
     rate_limit_per_minute: int = 60              # 普通 API：每 IP 每分钟 60 次
     rate_limit_auth_per_minute: int = 10         # 认证端点（/login、/register）：每 IP 每分钟 10 次
     # 认证改造：刷新端点放宽（SPA 多组件并发刷新会瞬时放大，30/min 避免误伤）
     rate_limit_refresh_per_minute: int = 30      # /api/auth/refresh：每 IP 每分钟 30 次
+    # 密码登录按账户失败锁定（与来源地址无关）：窗口内失败达 rate_limit_auth_per_minute 次即 429
+    login_lockout_seconds: int = 900
     # v1.2.1：基准测试/压测专用旁路令牌。
     # 非空时，请求携带 header `X-Bench-Token: <token>` 即跳过速率限制，
     # 用于 scripts/bench-api.py 测量原始吞吐（不受限流干扰）。
