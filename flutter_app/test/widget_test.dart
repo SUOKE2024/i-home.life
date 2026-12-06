@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -8,6 +9,7 @@ void main() {
   testWidgets('App smoke test', (WidgetTester tester) async {
     // 模拟未登录状态
     SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
     await tester.pumpWidget(const IHomeApp());
     // 等待 AuthGate 异步检查完成，进入 LoginPage
     await tester.pumpAndSettle();

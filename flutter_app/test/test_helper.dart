@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -12,9 +13,10 @@ import 'package:ihome_app/services/api.dart';
 import 'package:ihome_app/services/avatar_controller.dart';
 import 'package:ihome_app/services/project_context.dart';
 
-/// 初始化测试环境：mock SharedPreferences + 清理 ApiClient 单例状态。
+/// 初始化测试环境：mock SharedPreferences / 安全存储 + 清理 ApiClient 单例状态。
 void setupTestEnv() {
   SharedPreferences.setMockInitialValues({});
+  FlutterSecureStorage.setMockInitialValues({});
   ApiClient().onUnauthorized = null;
 }
 

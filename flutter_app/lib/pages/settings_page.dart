@@ -98,7 +98,7 @@ class _SettingsPageState extends State<SettingsPage> {
       ),
     );
     if (confirmed == true) {
-      await _api.clearToken();
+      await _api.logout();
       // 清除 Passkey 注册标记和登录记录
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove('passkey_registered');
