@@ -9,7 +9,8 @@
 - git 导入：成功解析 / 失败 422
 - instantiate：动态 Agent 可 think（mock 模式降级）
 """
-from unittest.mock import AsyncMock, patch
+import json
+from unittest.mock import patch
 
 import pytest
 from httpx import AsyncClient
@@ -258,25 +259,21 @@ async def test_skill_rollback(client: AsyncClient):
 
 @pytest.mark.asyncio
 async def test_skill_import_success(client: AsyncClient):
-    """mock httpx 成功返回 → 导入成功"""
+    """mock 远程抓取成功返回 → 导入成功"""
     token = await _register(client, "13900007013")
     headers = {"Authorization": f"Bearer {token}"}
 
-    mock_response = AsyncMock()
-    mock_response.status_code = 200
-    mock_response.json = lambda: {
+    pack = json.dumps({
         "name": "导入Skill",
         "agent_name": "designer",
         "system_prompt": "导入的 prompt",
         "tools": [],
         "acceptance_criteria": [],
-    }
-    with patch("app.services.agent_skill_service.httpx.AsyncClient") as mock_client_cls:
-        mock_client = AsyncMock()
-        mock_client.__aenter__.return_value = mock_client
-        mock_client.get = AsyncMock(return_value=mock_response)
-        mock_client_cls.return_value = mock_client
-
+    }).encode()
+    with patch(
+        "app.services.agent_skill_service.fetch_public_https",
+        return_value=(pack, "application/json"),
+    ):
         resp = await client.post(
             "/api/agents/skills/import",
             json={"git_url": "https://raw.githubusercontent.com/test/skill.json"},
@@ -290,18 +287,16 @@ async def test_skill_import_success(client: AsyncClient):
 
 @pytest.mark.asyncio
 async def test_skill_import_failure_422(client: AsyncClient):
-    """mock httpx 失败 → 422 诚实报错"""
+    """mock 远程抓取失败 → 422 诚实报错"""
+    from app.services.public_url_fetch import PublicFetchError
+
     token = await _register(client, "13900007014")
     headers = {"Authorization": f"Bearer {token}"}
 
-    mock_response = AsyncMock()
-    mock_response.status_code = 404
-    with patch("app.services.agent_skill_service.httpx.AsyncClient") as mock_client_cls:
-        mock_client = AsyncMock()
-        mock_client.__aenter__.return_value = mock_client
-        mock_client.get = AsyncMock(return_value=mock_response)
-        mock_client_cls.return_value = mock_client
-
+    with patch(
+        "app.services.agent_skill_service.fetch_public_https",
+        side_effect=PublicFetchError("远程地址返回 HTTP 404"),
+    ):
         resp = await client.post(
             "/api/agents/skills/import",
             json={"git_url": "https://raw.githubusercontent.com/test/notfound.json"},
