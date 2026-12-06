@@ -22,6 +22,7 @@ from app.auth import get_current_user
 from app.config import get_settings
 from app.database import get_db
 from app.models.user import User
+from app.rbac import verify_project_access
 from app.services import agent_skill_service
 
 router = APIRouter(prefix="/agents/skills", tags=["AI Agent Skill 资产"])
@@ -133,9 +134,15 @@ def _serialize(skill) -> SkillItemResponse:
 async def _authorize_owner_scope(
     owner_scope: str, owner_id: str, current_user: User, db: AsyncSession,
 ) -> None:
-    """写入前校验作用域归属：personal 须为本人。org 作用域的 admin 校验在 service 层。"""
+    """写入前校验作用域归属：personal 须为本人，project 须为项目 owner/admin。
+
+    project 作用域 Skill 会注入该项目所有 Agent 执行（get_skill_for_injection），
+    不得由非项目 owner 写入。org 作用域的 admin 校验在 service 层。
+    """
     if owner_scope == "personal" and owner_id != current_user.id:
         raise HTTPException(status_code=403, detail="personal 作用域 owner_id 必须是当前用户")
+    if owner_scope == "project":
+        await verify_project_access(owner_id, current_user, db)
 
 
 # ── 端点 ──
