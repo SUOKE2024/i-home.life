@@ -18,6 +18,8 @@ dependencies:
   # 网络 & 持久化
   http: ^1.2.0
   shared_preferences: ^2.3.2
+  # 会话令牌安全存储（Android Keystore / iOS Keychain），令牌禁止写入 shared_preferences
+  flutter_secure_storage: ^11.2.0
   path_provider: ^2.1.4
   connectivity_plus: ^7.2.0
   # 文件选择 & 图片

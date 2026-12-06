@@ -84,8 +84,7 @@ class _LoginPageState extends State<LoginPage> {
 
     // 设备支持生物识别时，再判断是否已有 token（控制"快速登录"按钮）
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final hasToken = prefs.getString('paseto_token') != null;
+      final hasToken = await ApiClient().hasStoredToken();
       if (mounted) setState(() => _biometricsAvailable = hasToken);
     } catch (e) {
       debugPrint('读取 token 失败: $e');
@@ -245,7 +244,7 @@ class _LoginPageState extends State<LoginPage> {
     try {
       final prefs = await SharedPreferences.getInstance();
       final passkeyRegistered = prefs.getBool(_kPasskeyRegisteredKey) ?? false;
-      final hasToken = prefs.getString('paseto_token') != null;
+      final hasToken = await ApiClient().hasStoredToken();
 
       if (!passkeyRegistered || !hasToken) {
         // 设备未注册 Passkey：提示用户先密码登录
@@ -351,7 +350,7 @@ class _LoginPageState extends State<LoginPage> {
 
       // 验证通过，使用已保存的 token 登录
       final api = ApiClient();
-      await api.loadToken(); // 从 SharedPreferences 加载 token
+      await api.loadToken(); // 从安全存储加载 token
       if (api.isLoggedIn) {
         // 可选：验证 token 是否仍然有效
         final meResult = await api.get('/auth/me');

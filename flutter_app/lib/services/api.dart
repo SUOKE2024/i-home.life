@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
+import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../config.dart';
@@ -36,6 +38,15 @@ class ApiClient {
   static const String _tokenKey = 'paseto_token';
   static const String _refreshKey = 'paseto_refresh_token';
 
+  /// 会话令牌仅存平台安全存储（Android Keystore / iOS Keychain）。
+  /// SharedPreferences/UserDefaults 为明文文件且会进入设备备份，禁止写入令牌；
+  /// 安全存储不可用（如鸿蒙端无对应插件）时令牌只留内存，不回退明文。
+  /// iOS 用 *_this_device 级别：Keychain 项不随备份/迁移到其他设备。
+  static const FlutterSecureStorage _secureStorage = FlutterSecureStorage(
+    iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock_this_device),
+    mOptions: MacOsOptions(accessibility: KeychainAccessibility.first_unlock_this_device),
+  );
+
   static final ApiClient _instance = ApiClient._();
   factory ApiClient() => _instance;
   ApiClient._();
@@ -47,25 +58,101 @@ class ApiClient {
   Future<bool>? _refreshFuture;
 
   Future<void> loadToken() async {
-    final prefs = await SharedPreferences.getInstance();
-    _token = prefs.getString(_tokenKey);
-    _refreshToken = prefs.getString(_refreshKey);
+    final legacy = await _takeLegacyPrefsTokens();
+    String? token;
+    String? refresh;
+    try {
+      token = await _secureStorage.read(key: _tokenKey);
+      refresh = await _secureStorage.read(key: _refreshKey);
+    } catch (e) {
+      debugPrint('安全存储读取失败，令牌仅保留内存: $e');
+      if (legacy.token != null) {
+        _token = legacy.token;
+        _refreshToken = legacy.refresh;
+      }
+      return;
+    }
+    var migrated = false;
+    if (token == null && legacy.token != null) {
+      token = legacy.token;
+      refresh ??= legacy.refresh;
+      migrated = true;
+      await _writeSecure(token!, refresh);
+    }
+    _token = token;
+    _refreshToken = refresh;
+    // 旧版明文令牌可能已随备份外泄：迁移后立即轮换，旧 refresh 令牌随之作废（重放即撤族）。
+    if (migrated && refresh != null) unawaited(refreshTokens());
   }
 
   Future<void> saveToken(String token, {String? refreshToken}) async {
     _token = token;
     if (refreshToken != null) _refreshToken = refreshToken;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_tokenKey, token);
-    if (refreshToken != null) await prefs.setString(_refreshKey, refreshToken);
+    await _writeSecure(token, refreshToken);
+    await _takeLegacyPrefsTokens();
   }
 
   Future<void> clearToken() async {
     _token = null;
     _refreshToken = null;
+    try {
+      await _secureStorage.delete(key: _tokenKey);
+      await _secureStorage.delete(key: _refreshKey);
+    } catch (e) {
+      debugPrint('安全存储清除失败: $e');
+    }
+    await _takeLegacyPrefsTokens();
+  }
+
+  /// 登出：服务端撤销当前 access 令牌与 refresh 令牌族（best-effort），再清本地令牌。
+  Future<void> logout() async {
+    if (_token != null) {
+      Future<http.Response> send() => http
+          .post(
+            _uri('/auth/logout'),
+            headers: _headers,
+            body: jsonEncode({'refresh_token': ?_refreshToken}),
+          )
+          .timeout(AppConfig.requestTimeout);
+      try {
+        final res = await send();
+        // access 已过期时先轮换再登出，确保 refresh 令牌族被撤销。
+        if (res.statusCode == 401 && await refreshTokens()) await send();
+      } catch (e) {
+        debugPrint('服务端登出失败（仍清除本地令牌）: $e');
+      }
+    }
+    await clearToken();
+  }
+
+  /// 安全存储中是否有已保存的登录令牌（不改变内存态）。
+  Future<bool> hasStoredToken() async {
+    try {
+      return await _secureStorage.read(key: _tokenKey) != null;
+    } catch (_) {
+      return _token != null;
+    }
+  }
+
+  Future<void> _writeSecure(String token, String? refreshToken) async {
+    try {
+      await _secureStorage.write(key: _tokenKey, value: token);
+      if (refreshToken != null) {
+        await _secureStorage.write(key: _refreshKey, value: refreshToken);
+      }
+    } catch (e) {
+      debugPrint('安全存储写入失败，令牌仅保留内存: $e');
+    }
+  }
+
+  /// 取出并删除旧版本遗留在 SharedPreferences 中的明文令牌。
+  Future<({String? token, String? refresh})> _takeLegacyPrefsTokens() async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_tokenKey);
-    await prefs.remove(_refreshKey);
+    final token = prefs.getString(_tokenKey);
+    final refresh = prefs.getString(_refreshKey);
+    if (prefs.containsKey(_tokenKey)) await prefs.remove(_tokenKey);
+    if (prefs.containsKey(_refreshKey)) await prefs.remove(_refreshKey);
+    return (token: token, refresh: refresh);
   }
 
   bool get isLoggedIn => _token != null;

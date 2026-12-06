@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12+ 设备间迁移不受 allowBackup="false" 约束，须在此显式排除。
+     shared_prefs 含 FlutterSecureStorage 密文（密钥在 Keystore，不可迁移）与
+     旧版本遗留的 FlutterSharedPreferences，均不得随云备份/设备迁移导出。 -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="." />
+    </device-transfer>
+</data-extraction-rules>
