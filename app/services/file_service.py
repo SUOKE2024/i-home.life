@@ -1,8 +1,43 @@
 """文件附件 Service — 文件上传/下载/删除操作"""
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import func, select
 
+from app.config import get_settings
 from app.models.file_attachment import FileAttachment
+from app.models.project import Project
+from app.models.user import User
+
+# 项目附件单文件上限（/api/files/upload）
+PROJECT_FILE_MAX_BYTES = 20 * 1024 * 1024
+
+
+class StorageQuotaExceededError(Exception):
+    """项目业主名下附件总量超过 project_file_storage_quota_bytes。"""
+
+
+async def _enforce_owner_storage_quota(db: AsyncSession, project_id: str, incoming: int) -> None:
+    quota = get_settings().project_file_storage_quota_bytes
+    if quota <= 0:
+        return
+    owner_id = (
+        await db.execute(select(Project.owner_id).where(Project.id == project_id))
+    ).scalar_one_or_none()
+    if owner_id is None:
+        return
+    # 锁定业主行，串行化同一业主的并发上传，避免各自读到旧用量后同时越过配额
+    await db.execute(select(User.id).where(User.id == owner_id).with_for_update())
+    used = (
+        await db.execute(
+            select(func.coalesce(func.sum(FileAttachment.file_size), 0))
+            .select_from(FileAttachment)
+            .join(Project, Project.id == FileAttachment.project_id)
+            .where(Project.owner_id == owner_id)
+        )
+    ).scalar_one()
+    if int(used) + incoming > quota:
+        raise StorageQuotaExceededError(
+            f"项目附件存储配额已满（上限 {quota // (1024 * 1024)}MB），请清理旧文件后再上传"
+        )
 
 
 async def upload_file(
@@ -14,6 +49,7 @@ async def upload_file(
     category: str = "other",
     message_id: str | None = None,
 ) -> FileAttachment:
+    await _enforce_owner_storage_quota(db, project_id, len(file_data))
     attachment = FileAttachment(
         project_id=project_id,
         message_id=message_id,

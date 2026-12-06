@@ -9,6 +9,7 @@ from app.schemas.file_attachment import FileAttachmentResponse, FileAttachmentLi
 from app.auth import get_current_user
 from app.rbac import verify_project_collaborator_access
 from app.services.file_service import (
+    PROJECT_FILE_MAX_BYTES,
     upload_file as _svc_upload_file,
     list_project_files,
     get_file,
@@ -16,6 +17,8 @@ from app.services.file_service import (
 )
 
 router = APIRouter(prefix="/files", tags=["文件"])
+
+_TOO_LARGE_DETAIL = f"文件超过大小限制 {PROJECT_FILE_MAX_BYTES // (1024 * 1024)}MB"
 
 
 @router.post("/upload", response_model=FileAttachmentResponse, status_code=status.HTTP_201_CREATED)
@@ -26,7 +29,7 @@ async def upload_file(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    # 文件大小限制 20MB
+    # 文件大小限制 20MB：请求体上限由 RequestBodySizeLimitMiddleware 在读取过程中强制，此处按文件本身精确校验
     ALLOWED_CONTENT_TYPES = {
         "image/jpeg", "image/png", "image/webp", "image/gif",
         "application/pdf", "application/msword",
@@ -40,7 +43,11 @@ async def upload_file(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"不支持的文件类型: {file.content_type}")
     # 项目协作权限检查（F40 三方协作：允许 designer/contractor/supplier 上传文件）
     await verify_project_collaborator_access(project_id=project_id, current_user=current_user, db=db)
-    contents = await file.read()
+    if file.size is not None and file.size > PROJECT_FILE_MAX_BYTES:
+        raise HTTPException(status_code=413, detail=_TOO_LARGE_DETAIL)
+    contents = await file.read(PROJECT_FILE_MAX_BYTES + 1)
+    if len(contents) > PROJECT_FILE_MAX_BYTES:
+        raise HTTPException(status_code=413, detail=_TOO_LARGE_DETAIL)
     attachment = await _svc_upload_file(
         db,
         project_id=project_id,

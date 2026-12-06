@@ -433,6 +433,13 @@ class Settings(BaseSettings):
     # 仅在压测/预发环境设置强随机值，生产环境禁止配置。
     rate_limit_bench_token: str = ""
 
+    # ── 请求体与附件存储上限 ──
+    # 未单独配置的路由默认请求体上限（与 scripts/nginx-ihome.conf client_max_body_size 20m 对齐），
+    # 由 RequestBodySizeLimitMiddleware 在读取过程中强制，超限 413。
+    max_request_body_bytes: int = 20 * 1024 * 1024
+    # 每个项目业主名下全部项目附件（file_attachments）总字节上限；0/负值不限
+    project_file_storage_quota_bytes: int = 2 * 1024 * 1024 * 1024
+
     # ── 审计日志（v1.2.0）──
     # 启用后敏感操作（登录/注册/创建/修改/删除/导出/权限变更）将写入 audit_logs 表
     # 关闭时 log_audit_event 直接跳过，不写库不抛错

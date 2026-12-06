@@ -23,8 +23,11 @@ from app.database import init_db, engine
 from app.logging_config import configure_logging
 from app.observability.tracing import instrument_fastapi, setup_tracing
 from app.middleware.rate_limit import rate_limit_middleware
+from app.middleware.body_size_limit import MULTIPART_OVERHEAD_BYTES, RequestBodySizeLimitMiddleware
 from app.middleware.cache_control import cache_control_middleware
 from app.services.change_order_service import ChangeOrderStateError
+from app.services.file_service import PROJECT_FILE_MAX_BYTES, StorageQuotaExceededError
+from app.services.vr_panorama_service import MAX_SPLAT_FILE_BYTES
 from app.services.task_service import TaskStateError
 from app.middleware.slow_query import register_slow_query_logging, set_current_endpoint
 from app.metrics import (
@@ -311,6 +314,18 @@ _cors_origins = (
         if settings.debug
         else ["http://localhost:3000"]
     )
+)
+# ── 请求体大小上限 ──
+# 最先注册 → 位于用户中间件最内层：仍在 CORS/限流/追踪之内（413 带 CORS 头、计入限流与指标），
+# 读取请求体时逐块计数，超限即 413，不会先把整个请求体读入再比较。
+app.add_middleware(
+    RequestBodySizeLimitMiddleware,
+    default_limit=settings.max_request_body_bytes,
+    route_limits=[
+        ("POST", r"/api/files/upload", PROJECT_FILE_MAX_BYTES + MULTIPART_OVERHEAD_BYTES),
+        ("POST", r"/api/vr/panoramas/upload-splat", MAX_SPLAT_FILE_BYTES + MULTIPART_OVERHEAD_BYTES),
+        ("POST", r"/api/construction/projects/[^/]+/snapshots", MAX_SPLAT_FILE_BYTES + MULTIPART_OVERHEAD_BYTES),
+    ],
 )
 app.add_middleware(
     CORSMiddleware,
@@ -779,6 +794,15 @@ async def change_order_state_error_handler(request: Request, exc: ChangeOrderSta
     return JSONResponse(
         status_code=409,
         content=error_payload(409, str(exc), str(exc), request.url.path, trace_id=_trace_id(request)),
+    )
+
+
+@app.exception_handler(StorageQuotaExceededError)
+async def storage_quota_exceeded_handler(request: Request, exc: StorageQuotaExceededError):
+    """项目附件存储配额已满 → 413"""
+    return JSONResponse(
+        status_code=413,
+        content=error_payload(413, str(exc), str(exc), request.url.path, trace_id=_trace_id(request)),
     )
 
 
