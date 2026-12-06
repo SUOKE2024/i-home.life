@@ -2,6 +2,7 @@
 import json
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -143,7 +144,13 @@ async def list_products(
     offset: int = Query(0, ge=0),
     limit: int = Query(20, ge=1, le=100),
 ):
-    """查询产品列表"""
+    """查询产品列表
+
+    全局目录跨供应商，非 admin 只能查 published（空 status 会去掉筛选，同样拒绝）；
+    自己的未发布产品走 /mine 或单条读取。
+    """
+    if current_user.role != "admin" and status != "published":
+        raise HTTPException(status_code=403, detail="仅可查询已发布产品；自己的未发布产品请使用 /api/products/mine")
     products = await _svc_list_products(db, category=category, status=status, skip=offset, limit=limit)
     return [_product_to_response(p) for p in products]
 
@@ -168,8 +175,17 @@ async def get_product(
 ):
     """获取产品详情"""
     product = await _svc_get_product(db, product_id)
-    if not product:
-        raise HTTPException(status_code=404, detail="产品不存在")
+    if not product or (
+        product.status != "published"
+        and current_user.role != "admin"
+        and product.user_id != current_user.id
+    ):
+        # 不存在与无权查看同一响应；path 用路由模板，错误体不回显 product_id
+        from app.main import error_payload
+        return JSONResponse(
+            status_code=404,
+            content=error_payload(404, "产品不存在", "产品不存在", "/api/products/{product_id}"),
+        )
     return _product_to_response(product)
 
 

@@ -151,7 +151,11 @@ class AgenticRAG:
             # products 表关键词匹配
             from app.models.product import Product
             conditions = [Product.name.like(f"%{kw}%") for kw in keywords]
-            stmt = select(Product).where(or_(*conditions)).limit(self.max_evidence)
+            stmt = (
+                select(Product)
+                .where(or_(*conditions), Product.status == "published")
+                .limit(self.max_evidence)
+            )
             result = await db.execute(stmt)
             for row in result.scalars().all():
                 evidence.append({
