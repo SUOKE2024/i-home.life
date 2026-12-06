@@ -26,15 +26,17 @@ import math
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import select, and_, func
+from sqlalchemy import select, and_, or_, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.models.agent_case import AgentCase
 from app.models.agent_skill import (
     AgentSkill, STATUS_DRAFT, STATUS_ACTIVE, STATUS_ARCHIVED,
-    SCOPE_PERSONAL,
+    SCOPE_PERSONAL, SCOPE_PROJECT,
 )
+from app.models.project import Project
+from app.models.user import User
 
 logger = logging.getLogger(__name__)
 
@@ -179,6 +181,27 @@ async def distill_anti_pattern_skill(
     return skill
 
 
+def _authorized_author_clause(scope: str, owner_id: str):
+    """注入侧作者过滤：Skill 的 created_by 须在注入时仍可写该作用域。
+
+    personal：仅该用户本人；project：项目 owner 或 admin（与 verify_project_access 同口径）。
+    蒸馏管线写入的 created_by 为 _CYCLE_CREATED_BY 或 owner_id 本身，视为平台自产。
+    仅按 owner_id 检索会把他人写到该作用域的 system_prompt 注入受害者对话。
+    """
+    platform_authors = [_CYCLE_CREATED_BY, owner_id]
+    if scope == SCOPE_PROJECT:
+        return or_(
+            AgentSkill.created_by.in_(platform_authors),
+            AgentSkill.created_by.in_(
+                select(Project.owner_id).where(Project.id == owner_id)
+            ),
+            AgentSkill.created_by.in_(select(User.id).where(User.role == "admin")),
+        )
+    if scope == SCOPE_PERSONAL:
+        return AgentSkill.created_by.in_(platform_authors)
+    return AgentSkill.created_by == _CYCLE_CREATED_BY
+
+
 async def get_anti_pattern_hints(
     db: AsyncSession,
     *,
@@ -204,6 +227,7 @@ async def get_anti_pattern_hints(
                 AgentSkill.name.like(f"{_ANTI_PATTERN_PREFIX}%"),
                 AgentSkill.status.in_([STATUS_ACTIVE, STATUS_DRAFT]),
                 AgentSkill.deleted_at.is_(None),
+                _authorized_author_clause(scope, owner_id),
             )
         )
         .order_by(
@@ -620,6 +644,7 @@ async def get_skill_for_injection(
                 AgentSkill.owner_id == owner_id,
                 AgentSkill.status == STATUS_ACTIVE,
                 AgentSkill.deleted_at.is_(None),
+                _authorized_author_clause(scope, owner_id),
             )
         )
         # v1.10.x 时间感知：utility 相同时近期更新的 Skill 优先（recency 排序键）
@@ -641,6 +666,7 @@ async def get_skill_for_injection(
                 AgentSkill.owner_id == owner_id,
                 AgentSkill.status == STATUS_DRAFT,
                 AgentSkill.deleted_at.is_(None),
+                _authorized_author_clause(scope, owner_id),
             )
         )
         .order_by(AgentSkill.updated_at.desc())

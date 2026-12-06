@@ -21,7 +21,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth import get_current_user
 from app.config import get_settings
 from app.database import get_db
+from app.models.agent_skill import SCOPE_ORG, SCOPE_PERSONAL, SCOPE_PROJECT
 from app.models.user import User
+from app.rbac import verify_project_access
 from app.services import agent_skill_service
 
 router = APIRouter(prefix="/agents/skills", tags=["AI Agent Skill 资产"])
@@ -130,6 +132,30 @@ def _serialize(skill) -> SkillItemResponse:
     )
 
 
+async def _authorize_skill_owner(
+    owner_scope: str, owner_id: str | None, current_user: User, db: AsyncSession,
+) -> str:
+    """校验调用方可写该作用域，返回服务端确认的 owner_id（不信任客户端传值）。
+
+    personal 仅本人；project 走 verify_project_access（admin + owner，与 /chat 注入口径一致）；
+    org 仅 admin；team 无实体暂不支持。
+    """
+    if owner_scope == SCOPE_PERSONAL:
+        if owner_id not in (None, current_user.id):
+            raise HTTPException(status_code=403, detail="personal 作用域 owner_id 必须是当前用户")
+        return current_user.id
+    if owner_scope == SCOPE_PROJECT:
+        if not owner_id:
+            raise HTTPException(status_code=422, detail="project 作用域必须提供 owner_id（项目 ID）")
+        project = await verify_project_access(owner_id, current_user, db)
+        return project.id
+    if owner_scope == SCOPE_ORG:
+        if current_user.role != "admin":
+            raise HTTPException(status_code=403, detail="仅 admin 可创建 org 级 Skill")
+        return SCOPE_ORG
+    raise HTTPException(status_code=422, detail=f"不支持的 owner_scope：{owner_scope}")
+
+
 # ── 端点 ──
 
 
@@ -158,9 +184,9 @@ async def create_skill(
     settings = get_settings()
     if not settings.agent_skill_enabled:
         raise HTTPException(status_code=503, detail="Skill 资产化功能未启用")
-    owner_id = payload.owner_id or current_user.id
-    if payload.owner_scope == "personal" and owner_id != current_user.id:
-        raise HTTPException(status_code=403, detail="personal 作用域 owner_id 必须是当前用户")
+    owner_id = await _authorize_skill_owner(
+        payload.owner_scope, payload.owner_id, current_user, db,
+    )
     try:
         skill = await agent_skill_service.create_skill(
             db,
@@ -288,7 +314,9 @@ async def import_skill(
     settings = get_settings()
     if not settings.agent_skill_enabled:
         raise HTTPException(status_code=503, detail="Skill 资产化功能未启用")
-    owner_id = payload.owner_id or current_user.id
+    owner_id = await _authorize_skill_owner(
+        payload.owner_scope, payload.owner_id, current_user, db,
+    )
     skill = await agent_skill_service.import_skill_pack(
         db, payload.git_url,
         owner_scope=payload.owner_scope,
