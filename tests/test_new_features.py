@@ -287,7 +287,7 @@ async def test_crew_match(client: AsyncClient):
         submit_resp = await client.post(
             f"/api/crews/{crew_id}/submit",
             json={"license_no": f"LIC-{crew_id[:8]}", "license_type": "营业执照", "insurance_no": f"INS-{crew_id[:8]}"},
-            headers=headers,
+            headers=admin_headers,
         )
         assert submit_resp.status_code == 200, f"提交审核失败: {submit_resp.json()}"
         review_resp = await client.post(
