@@ -112,3 +112,88 @@ async def test_create_worker_missing_role_fails(client: AsyncClient, auth_header
         headers=auth_headers,
     )
     assert resp.status_code == 422
+
+
+async def _admin_headers() -> dict:
+    """直接通过 DB 创建管理员并签发 token（register 已禁止自注册 admin）"""
+    import uuid as _uuid
+    from app.database import async_session
+    from app.models.user import User
+    from app.auth.paseto_handler import create_token
+
+    user_id = str(_uuid.uuid4())
+    async with async_session() as db:
+        db.add(User(id=user_id, phone=f"139{_uuid.uuid4().hex[:8]}", name="审核管理员", role="admin", hashed_password="x"))
+        await db.commit()
+    return {"Authorization": f"Bearer {create_token(user_id, 'admin')}"}
+
+
+@pytest.mark.asyncio
+async def test_create_worker_starts_pending_and_ignores_reputation_fields(client: AsyncClient, auth_headers: dict):
+    """自助创建档案以 pending 入库，调用方提交的评分/完工数/从业年限/状态不生效"""
+    resp = await client.post(
+        "/api/workers",
+        json={
+            "name": "自报档案", "role": "designer", "rating": 5.0, "completed_projects": 500,
+            "years_of_experience": 30, "status": "busy", "review_status": "approved",
+        },
+        headers=auth_headers,
+    )
+    assert resp.status_code == 201, resp.text
+    data = resp.json()
+    assert data["review_status"] == "pending"
+    assert data["rating"] == 4.0
+    assert data["completed_projects"] == 0
+    assert data["years_of_experience"] == 1
+    assert data["status"] == "available"
+
+
+@pytest.mark.asyncio
+async def test_review_worker_requires_admin(client: AsyncClient, auth_headers: dict):
+    """非管理员不能审核服务者档案"""
+    created = await client.post("/api/workers", json={"name": "待审", "role": "designer"}, headers=auth_headers)
+    resp = await client.post(
+        f"/api/workers/{created.json()['id']}/review", json={"action": "approve"}, headers=auth_headers
+    )
+    assert resp.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_review_worker_approve_sets_verified_fields(client: AsyncClient, auth_headers: dict):
+    """管理员审核通过并写入核验后的信誉数据；非 pending 不可重复审核"""
+    admin = await _admin_headers()
+    created = await client.post("/api/workers", json={"name": "待审", "role": "designer"}, headers=auth_headers)
+    worker_id = created.json()["id"]
+    resp = await client.post(
+        f"/api/workers/{worker_id}/review",
+        json={"action": "approve", "rating": 4.6, "completed_projects": 12, "years_of_experience": 5},
+        headers=admin,
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["review_status"] == "approved"
+    assert data["rating"] == 4.6
+    assert data["completed_projects"] == 12
+    assert data["years_of_experience"] == 5
+
+    again = await client.post(f"/api/workers/{worker_id}/review", json={"action": "reject"}, headers=admin)
+    assert again.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_review_worker_rejects_out_of_range_rating(client: AsyncClient, auth_headers: dict):
+    """审核写入的评分须在 0-5 之间"""
+    admin = await _admin_headers()
+    created = await client.post("/api/workers", json={"name": "待审", "role": "designer"}, headers=auth_headers)
+    resp = await client.post(
+        f"/api/workers/{created.json()['id']}/review", json={"action": "approve", "rating": 9}, headers=admin
+    )
+    assert resp.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_review_worker_not_found(client: AsyncClient):
+    """审核不存在的服务者返回 404"""
+    admin = await _admin_headers()
+    resp = await client.post("/api/workers/no-such-worker/review", json={"action": "approve"}, headers=admin)
+    assert resp.status_code == 404
