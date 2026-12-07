@@ -7,11 +7,12 @@ from collections import deque
 from contextlib import asynccontextmanager
 
 import structlog
-from fastapi import APIRouter, FastAPI, WebSocket, WebSocketDisconnect, Request
+from fastapi import APIRouter, Depends, FastAPI, WebSocket, WebSocketDisconnect, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from structlog.contextvars import bind_contextvars, clear_contextvars
 
@@ -886,9 +887,34 @@ async def health_check():
     return {"status": "ok", "app": settings.app_name, "version": settings.app_version, "domain": "i-home.life"}
 
 
+_optional_bearer = HTTPBearer(auto_error=False)
+
+
+async def _is_admin_caller(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(_optional_bearer),
+) -> bool:
+    """按 get_current_user 同一口径判定调用方是否为 admin；任何失败一律视为非 admin。"""
+    if credentials is None:
+        return False
+    from app.auth import get_current_user
+    from app.database import async_session
+
+    try:
+        async with async_session() as db:
+            user = await get_current_user(request, credentials, db)
+    except Exception:
+        return False
+    return user.role == "admin"
+
+
 @app.get("/api/health/detail")
-async def health_check_detail():
+async def health_check_detail(is_admin=Depends(_is_admin_caller)):
     """详细健康检查：数据库、Redis（可选）、磁盘、密钥管理、意图契约。
+
+    公网经 Nginx 可达本路由，诊断明细（Vault 地址、密钥指纹、同步目标、磁盘容量、
+    依赖异常原文）仅对 admin 会话返回；匿名与非 admin 只得到 status/degraded 与
+    同口径 HTTP 状态码（200/503），供 LB/发布门禁判活。
 
     BUG-28：任一子检查异常或配置告警都必须显式置 overall="degraded" 并输出
     degraded=true，不得只把子检查标 error 却让整体仍为 200 ok（隐瞒降级）。
@@ -1053,8 +1079,19 @@ async def health_check_detail():
         logger.warning("/health/detail 依赖故障（503）: %s", dependency_errors)
     if config_warnings:
         logger.warning("/health/detail 配置告警（不影响接入）: %s", config_warnings)
+    status_code = 503 if readiness_impact else 200
+    if not is_admin:
+        return JSONResponse(
+            status_code=status_code,
+            content={
+                "status": overall,
+                "degraded": degraded,
+                "app": settings.app_name,
+                "version": settings.app_version,
+            },
+        )
     return JSONResponse(
-        status_code=503 if readiness_impact else 200,
+        status_code=status_code,
         content={
             "status": overall,
             "degraded": degraded,
