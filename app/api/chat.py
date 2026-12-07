@@ -160,15 +160,18 @@ async def delete_message(
     db: AsyncSession = Depends(get_db),
 ):
     """软删除消息（仅消息发送者或 admin 可删除）"""
-    msg = await chat_service.soft_delete_message(db, message_id)
+    msg = await chat_service.get_active_message(db, message_id)
     if not msg:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="消息不存在或已删除")
-    # 权限校验：仅发送者本人或 admin 可删除
-    if current_user.role != "admin" and msg.sender_id != current_user.id:
+    project_id, sender_id = msg.project_id, msg.sender_id
+    # 权限校验须在任何写入之前：仅发送者本人或 admin 可删除，且须有项目聊天访问权
+    if current_user.role != "admin" and sender_id != current_user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权删除此消息")
-    await verify_project_chat_access(project_id=msg.project_id, current_user=current_user, db=db)
+    await verify_project_chat_access(project_id=project_id, current_user=current_user, db=db)
+    if not await chat_service.soft_delete_message(db, message_id, project_id, sender_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="消息不存在或已删除")
     # 通知客户端消息已删除
-    await ws_manager.broadcast_to_project(msg.project_id, "chat.message_deleted", {
+    await ws_manager.broadcast_to_project(project_id, "chat.message_deleted", {
         "message_id": message_id,
     })
     return {"message_id": message_id, "deleted": True}
