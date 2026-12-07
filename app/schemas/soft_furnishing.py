@@ -1,7 +1,7 @@
 """F24/F25 软装搭配 + 收纳系统 Pydantic 模型"""
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -85,7 +85,7 @@ class SoftFurnishingItemResponse(BaseModel):
 
 
 class SoftFurnishingItemStatusUpdate(BaseModel):
-    status: str
+    status: Literal["planned", "purchased", "delivered", "installed"]
 
 
 # ── 收纳系统 ──

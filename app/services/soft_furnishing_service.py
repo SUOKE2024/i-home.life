@@ -219,11 +219,13 @@ async def delete_item(db: AsyncSession, item_id: str) -> bool:
     return True
 
 
-async def update_item_status(db: AsyncSession, item_id: str, new_status: str) -> SoftFurnishingItem | None:
+async def get_item(db: AsyncSession, item_id: str) -> SoftFurnishingItem | None:
     result = await db.execute(select(SoftFurnishingItem).where(SoftFurnishingItem.id == item_id))
-    item = result.scalar_one_or_none()
-    if not item:
-        return None
+    return result.scalar_one_or_none()
+
+
+async def update_item_status(db: AsyncSession, item: SoftFurnishingItem, new_status: str) -> SoftFurnishingItem:
+    """调用方须先对单品所属方案的 project_id 完成归属校验，再传入同一实例。"""
     item.status = new_status
     await db.commit()
     await db.refresh(item)
