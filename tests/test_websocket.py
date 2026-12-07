@@ -10,6 +10,7 @@ import pytest
 from httpx import AsyncClient
 
 from app.ws import ConnectionManager, ws_manager
+from tests.catalog_helpers import catalog_publisher_headers
 
 
 class MockWebSocket:
@@ -36,16 +37,17 @@ async def _register(client: AsyncClient, phone: str = "13900003001") -> str:
 
 async def _create_material(client: AsyncClient, headers: dict, sku: str = "WS-MAT-001") -> str:
     """创建分类+物料，返回 material_id"""
+    pub_headers = await catalog_publisher_headers(client)
     cat_resp = await client.post(
         "/api/materials/categories",
         json={"name": f"WS分类-{sku}", "code": f"ws_{sku.lower()}"},
-        headers=headers,
+        headers=pub_headers,
     )
     cat_id = cat_resp.json()["id"]
     mat_resp = await client.post(
         "/api/materials",
         json={"category_id": cat_id, "name": f"WS物料-{sku}", "sku": sku, "unit_price": 100.0},
-        headers=headers,
+        headers=pub_headers,
     )
     return mat_resp.json()["id"]
 

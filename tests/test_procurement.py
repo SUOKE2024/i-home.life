@@ -5,6 +5,8 @@ import uuid
 import pytest
 from httpx import AsyncClient
 
+from tests.catalog_helpers import catalog_publisher_headers
+
 
 async def _register_and_login(client: AsyncClient, phone: str = "13900000010") -> tuple[str, dict]:
     resp = await client.post(
@@ -34,16 +36,17 @@ async def _create_supplier(client: AsyncClient, headers: dict, name: str = "测�
 
 
 async def _create_material(client: AsyncClient, headers: dict, name: str = "测试物料", sku: str = "PO-MAT-001") -> str:
+    pub_headers = await catalog_publisher_headers(client)
     cat_resp = await client.post(
         "/api/materials/categories",
         json={"name": f"采购分类-{sku}", "code": f"po_{sku.lower()}"},
-        headers=headers,
+        headers=pub_headers,
     )
     cat_id = cat_resp.json()["id"]
     mat_resp = await client.post(
         "/api/materials",
         json={"category_id": cat_id, "name": name, "sku": sku, "unit_price": 200.0, "unit": "㎡"},
-        headers=headers,
+        headers=pub_headers,
     )
     return mat_resp.json()["id"]
 

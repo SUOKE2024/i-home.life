@@ -8,6 +8,7 @@ from starlette.routing import Mount
 from app.models import procurement_enhanced  # noqa: F401
 from app.main import app
 from app.api import procurement_enhanced as procurement_enhanced_api
+from tests.catalog_helpers import catalog_publisher_headers
 
 # 临时注册增强路由（主代理后续会在 app/main.py 中正式注册）
 # 注意：必须注册在 StaticFiles mount 之前，否则会被静态文件拦截返回 405
@@ -57,10 +58,11 @@ async def _create_category_material_and_bom(
     material_name: str = "增强测试瓷砖",
 ) -> tuple[str, str]:
     """创建物料分类、物料、BOM 物料，返回 (material_id, bom_item_id)"""
+    pub_headers = await catalog_publisher_headers(client)
     cat_resp = await client.post(
         "/api/materials/categories",
         json={"name": f"增强分类-{category_code}", "code": category_code},
-        headers=headers,
+        headers=pub_headers,
     )
     cat_id = cat_resp.json()["id"]
 
@@ -75,7 +77,7 @@ async def _create_category_material_and_bom(
             "brand": "测试品牌",
             "spec": "800×800mm",
         },
-        headers=headers,
+        headers=pub_headers,
     )
     material_id = mat_resp.json()["id"]
 

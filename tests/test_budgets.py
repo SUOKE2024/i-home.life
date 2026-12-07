@@ -11,6 +11,7 @@ from app.agents.budget import (
     TIER_PRICES,
     BudgetAgent,
 )
+from tests.catalog_helpers import catalog_publisher_headers
 
 
 async def _register_and_login(client: AsyncClient, phone: str = "13900000010") -> str:
@@ -203,10 +204,11 @@ async def test_generate_budget_from_bom(client: AsyncClient):
     proj_id = await _create_project(client, token, "BOM 生成预算")
 
     # 创建物料分类
+    pub_headers = await catalog_publisher_headers(client)
     cat_resp = await client.post(
         "/api/materials/categories",
         json={"name": "地面材料", "code": "flooring"},
-        headers={"Authorization": f"Bearer {token}"},
+        headers=pub_headers,
     )
     cat_id = cat_resp.json()["id"]
 
@@ -214,7 +216,7 @@ async def test_generate_budget_from_bom(client: AsyncClient):
     mat_resp = await client.post(
         "/api/materials",
         json={"category_id": cat_id, "name": "750×1500 大板砖", "sku": "TILE-750", "unit": "㎡", "unit_price": 180.0},
-        headers={"Authorization": f"Bearer {token}"},
+        headers=pub_headers,
     )
     mat_id = mat_resp.json()["id"]
 
@@ -298,17 +300,18 @@ async def test_generate_budget_from_bom_overwrites_empty(client: AsyncClient):
     assert response.status_code == 404
 
     # 添加 BOM 后，空预算被覆盖生成（201）
+    pub_headers = await catalog_publisher_headers(client)
     cat_resp = await client.post(
         "/api/materials/categories",
         json={"code": "flooring", "name": "地面材料"},
-        headers={"Authorization": f"Bearer {token}"},
+        headers=pub_headers,
     )
     cat_id = cat_resp.json()["id"]
     mat_resp = await client.post(
         "/api/materials",
         json={"category_id": cat_id, "name": "750×1500 大板砖", "sku": "TILE-750X",
               "unit": "㎡", "unit_price": 180.0},
-        headers={"Authorization": f"Bearer {token}"},
+        headers=pub_headers,
     )
     mat_id = mat_resp.json()["id"]
     await client.post(
@@ -723,10 +726,11 @@ async def test_f12_purchase_order_deducts_budget(client: AsyncClient):
         headers=headers,
     )
     supplier_id = sup_resp.json()["id"]
+    pub_headers = await catalog_publisher_headers(client)
     cat_resp = await client.post(
         "/api/materials/categories",
         json={"name": "地面材料", "code": "flooring"},
-        headers=headers,
+        headers=pub_headers,
     )
     mat_resp = await client.post(
         "/api/materials",
@@ -734,7 +738,7 @@ async def test_f12_purchase_order_deducts_budget(client: AsyncClient):
             "category_id": cat_resp.json()["id"], "name": "大板瓷砖",
             "sku": "F12-TILE-001", "unit": "㎡", "unit_price": 180.0,
         },
-        headers=headers,
+        headers=pub_headers,
     )
     material_id = mat_resp.json()["id"]
 
@@ -788,10 +792,11 @@ async def test_f12_purchase_order_without_budget(client: AsyncClient):
         json={"name": "F12供应商2", "category": "flooring", "rating": 4.0},
         headers=headers,
     )
+    pub_headers = await catalog_publisher_headers(client)
     cat_resp = await client.post(
         "/api/materials/categories",
         json={"name": "地面材料2", "code": "flooring"},
-        headers=headers,
+        headers=pub_headers,
     )
     mat_resp = await client.post(
         "/api/materials",
@@ -799,7 +804,7 @@ async def test_f12_purchase_order_without_budget(client: AsyncClient):
             "category_id": cat_resp.json()["id"], "name": "瓷砖2",
             "sku": "F12-TILE-002", "unit_price": 100.0,
         },
-        headers=headers,
+        headers=pub_headers,
     )
     order_resp = await client.post(
         "/api/procurement/orders",
