@@ -218,15 +218,16 @@ async def update_item_status(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    item = await svc.update_item_status(db, item_id, data.status)
+    item = await svc.get_item(db, item_id)
     if not item:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="单品不存在")
-    resp = SoftFurnishingItemResponse.model_validate(item)
-    # 项目级广播(查 scheme.project_id)
     scheme = await svc.get_scheme(db, item.scheme_id)
-    if scheme:
-        await verify_project_access(project_id=scheme.project_id, current_user=current_user, db=db)
-        await ws_manager.broadcast_to_project(scheme.project_id, "soft.item.status_changed", resp.model_dump())
+    if not scheme:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="方案不存在")
+    await verify_project_access(project_id=scheme.project_id, current_user=current_user, db=db)
+    item = await svc.update_item_status(db, item, data.status)
+    resp = SoftFurnishingItemResponse.model_validate(item)
+    await ws_manager.broadcast_to_project(scheme.project_id, "soft.item.status_changed", resp.model_dump())
     return resp
 
 

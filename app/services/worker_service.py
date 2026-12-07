@@ -683,13 +683,13 @@ async def get_project_worker_matches(
     return list(result.scalars().all())
 
 
+WORKER_MATCH_STATUSES = ("pending", "shortlisted", "hired", "rejected")
+
+
 async def update_worker_match_status(
-    db: AsyncSession, match_id: str, status: str
-) -> ServiceWorkerMatch | None:
-    result = await db.execute(select(ServiceWorkerMatch).where(ServiceWorkerMatch.id == match_id))
-    match = result.scalar_one_or_none()
-    if not match:
-        return None
+    db: AsyncSession, match: ServiceWorkerMatch, status: str
+) -> ServiceWorkerMatch:
+    """调用方须先对 match.project_id 完成归属校验，再传入同一实例。"""
     match.status = status
     await db.commit()
     await db.refresh(match)

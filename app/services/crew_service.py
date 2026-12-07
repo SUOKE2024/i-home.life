@@ -389,14 +389,9 @@ async def get_project_matches(db: AsyncSession, project_id: str) -> list[CrewMat
 
 
 async def update_match_status(
-    db: AsyncSession, match_id: str, status: str
-) -> CrewMatch | None:
-    result = await db.execute(
-        select(CrewMatch).where(CrewMatch.id == match_id)
-    )
-    match = result.scalar_one_or_none()
-    if not match:
-        return None
+    db: AsyncSession, match: CrewMatch, status: str
+) -> CrewMatch:
+    """调用方须先对 match.project_id 完成归属校验，再传入同一实例。"""
     _assert_match_transition(match, "update_status", status)
     match.status = status
     await db.commit()

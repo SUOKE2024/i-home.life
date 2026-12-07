@@ -181,12 +181,17 @@ async def update_match_status(
     db: AsyncSession = Depends(get_db),
 ):
     """更新匹配状态（shortlisted/hired/rejected）"""
-    match = await worker_service.update_worker_match_status(db, match_id, new_status)
+    match = await _load_match_with_worker(db, match_id)
     if not match:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="匹配记录不存在")
-    refreshed = await _load_match_with_worker(db, match_id)
-    resp = _match_to_response(refreshed)
-    # 校验项目归属（通过 match.project_id）
-    await verify_project_access(project_id=refreshed.project_id, current_user=current_user, db=db)
-    await ws_manager.broadcast_to_project(refreshed.project_id, "worker.status_changed", resp.model_dump())
+    await verify_project_access(project_id=match.project_id, current_user=current_user, db=db)
+    if new_status not in worker_service.WORKER_MATCH_STATUSES:
+        raise HTTPException(
+            status_code=422,
+            detail=f"非法状态，允许值：{'/'.join(worker_service.WORKER_MATCH_STATUSES)}",
+        )
+    match = await worker_service.update_worker_match_status(db, match, new_status)
+    await db.refresh(match, ["worker"])
+    resp = _match_to_response(match)
+    await ws_manager.broadcast_to_project(match.project_id, "worker.status_changed", resp.model_dump())
     return resp
