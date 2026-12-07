@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth import get_current_user
 from app.database import get_db
 from app.models.user import User
+from app.rbac import require_admin
 from app.schemas.curtain_showroom import (
     CurtainProductResponse,
     CurtainShowroomAreaResponse,
@@ -90,13 +91,16 @@ async def list_products(
     "/products/{product_id}/maps/{map_type}",
     response_model=CurtainProductResponse,
     summary="上传面料贴图（三件套）",
-    description="上传 albedo(normal/roughness) 贴图（jpeg/png/webp，≤5MB）。map_type: texture/normal/roughness。",
+    description=(
+        "上传 albedo(normal/roughness) 贴图（jpeg/png/webp，≤5MB）。map_type: texture/normal/roughness。"
+        "展品目录全店共享，仅管理员可写。"
+    ),
 )
 async def upload_product_map(
     product_id: str,
     map_type: str,
     file: UploadFile = File(...),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
     if map_type not in _MAP_TYPE_FIELDS:
