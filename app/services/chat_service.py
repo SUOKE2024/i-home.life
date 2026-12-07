@@ -227,22 +227,42 @@ async def get_unread_count(db: AsyncSession, project_id: str, user_id: str) -> i
     return result.scalar() or 0
 
 
-async def soft_delete_message(db: AsyncSession, message_id: str) -> ChatMessage | None:
-    """软删除消息（标记 is_deleted + 记录删除时间）"""
+async def get_active_message(db: AsyncSession, message_id: str) -> ChatMessage | None:
+    """读取未删除的消息（只读，不写库；供删除前授权使用）"""
     result = await db.execute(
         select(ChatMessage).where(
             ChatMessage.id == message_id,
             ChatMessage.is_deleted == False,  # noqa: E712
         )
     )
-    msg = result.scalar_one_or_none()
-    if not msg:
-        return None
-    msg.is_deleted = True
-    msg.deleted_at = datetime.now(timezone.utc)
+    return result.scalar_one_or_none()
+
+
+async def soft_delete_message(
+    db: AsyncSession, message_id: str, project_id: str, sender_id: str,
+) -> bool:
+    """软删除调用方已授权的消息（标记 is_deleted + 记录删除时间）。
+
+    调用方须先经 get_active_message 读取并完成授权，再传入授权时记录的
+    id/project_id/sender_id；条件更新仅命中仍与授权时一致且未删除的行，
+    行已变化（已删除/归属改变）则不写入并返回 False。
+    """
+    result = await db.execute(
+        update(ChatMessage)
+        .where(
+            ChatMessage.id == message_id,
+            ChatMessage.project_id == project_id,
+            ChatMessage.sender_id == sender_id,
+            ChatMessage.is_deleted == False,  # noqa: E712
+        )
+        .values(is_deleted=True, deleted_at=datetime.now(timezone.utc))
+        .execution_options(synchronize_session=False)
+    )
+    if result.rowcount != 1:
+        await db.rollback()
+        return False
     await db.commit()
-    await db.refresh(msg)
-    return msg
+    return True
 
 
 # ── F40 Agent 群成员自动回复 ──
