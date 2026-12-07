@@ -183,12 +183,21 @@ async def submit_crew_review(
 ):
     """工程队提交入驻审核（F36）：补齐执照/保险材料，进入 pending 待管理员审核。
 
+    仅工程队归属账号（crew.owner_id，管理员平台绑定）或管理员可提交，否则 403。
     缺必填材料（license_no/license_type/insurance_no）返回 400 并说明缺什么。
     """
     try:
         crew = await crew_service.submit_crew_review(
-            db, crew_id, materials=data.model_dump() if data else None
+            db,
+            crew_id,
+            materials=data.model_dump() if data else None,
+            actor_id=current_user.id,
+            actor_is_admin=current_user.role == "admin",
         )
+    except crew_service.CrewReviewForbidden as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=e.message)
+    except crew_service.CrewReviewConflict as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=e.message)
     except crew_service.CrewReviewError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=e.message)
     if not crew:

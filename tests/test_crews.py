@@ -39,7 +39,15 @@ async def _create_crew(client: AsyncClient, headers: dict, name: str = "审核�
         headers=headers,
     )
     assert resp.status_code == 201, f"创建失败: {resp.json()}"
-    return resp.json()["id"]
+    crew_id = resp.json()["id"]
+    # 提交入驻审核仅限归属账号：由管理员平台绑定创建者为 owner_id
+    me = await client.get("/api/auth/me", headers=headers)
+    assert me.status_code == 200, me.text
+    bind = await client.patch(
+        f"/api/crews/{crew_id}", json={"owner_id": me.json()["id"]}, headers=await _register_admin(client),
+    )
+    assert bind.status_code == 200, bind.text
+    return crew_id
 
 
 async def _create_project(client: AsyncClient, headers: dict) -> str:

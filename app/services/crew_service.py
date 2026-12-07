@@ -4,7 +4,7 @@ import json
 from collections import Counter
 from datetime import datetime, timezone, timedelta
 
-from sqlalchemy import select, or_, desc
+from sqlalchemy import select, or_, desc, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.construction_crew import ConstructionCrew, CrewMatch, CrewBenefit
@@ -57,6 +57,22 @@ class CrewReviewError(Exception):
     """工程队入驻审核流程错误（缺材料 / 非法状态迁移）"""
 
     def __init__(self, message: str):
+        self.message = message
+        super().__init__(message)
+
+
+class CrewReviewForbidden(Exception):
+    """非工程队归属账号（owner_id）且非管理员，无权提交入驻审核材料"""
+
+    def __init__(self, message: str = "仅工程队归属账号或管理员可提交入驻审核材料"):
+        self.message = message
+        super().__init__(message)
+
+
+class CrewReviewConflict(Exception):
+    """授权后工程队归属或审核状态已被并发修改，拒绝写入"""
+
+    def __init__(self, message: str = "工程队归属或审核状态已变更，请刷新后重试"):
         self.message = message
         super().__init__(message)
 
@@ -166,34 +182,63 @@ async def submit_crew_review(
     db: AsyncSession,
     crew_id: str,
     materials: dict | None = None,
+    *,
+    actor_id: str,
+    actor_is_admin: bool,
 ) -> ConstructionCrew | None:
     """提交入驻审核：补齐/校验执照与保险材料，进入 pending 待管理员审核。
 
+    - 仅 crew.owner_id 本人或管理员可提交，否则抛 CrewReviewForbidden（未绑定 owner 时仅管理员）
     - 缺必填材料（license_no/license_type/insurance_no）抛 CrewReviewError
     - rejected → 重新提交回 pending；approved 为终态不可再提交
+    - 写入以授权时的 owner_id/review_status 为条件，期间被改动则抛 CrewReviewConflict
     """
     crew = await get_crew(db, crew_id)
     if not crew:
         return None
-    if crew.review_status == "approved":
+    authorized_owner = crew.owner_id
+    authorized_status = crew.review_status
+    if not actor_is_admin and (authorized_owner is None or authorized_owner != actor_id):
+        raise CrewReviewForbidden()
+    if authorized_status == "approved":
         raise CrewReviewError("工程队已审核通过，无需重复提交审核")
 
-    for field, value in (materials or {}).items():
-        if value is not None:
-            setattr(crew, field, value)
-
+    values: dict = {
+        field: value
+        for field, value in (materials or {}).items()
+        if field in REVIEW_REQUIRED_FIELDS and value is not None
+    }
     missing = [
         label for field, label in REVIEW_REQUIRED_FIELDS.items()
-        if not (getattr(crew, field) or "").strip()
+        if not (values.get(field, getattr(crew, field)) or "").strip()
     ]
     if missing:
         raise CrewReviewError("缺少必填审核材料: " + "、".join(missing))
 
-    if crew.review_status == "rejected":
+    if authorized_status == "rejected":
         # 驳回后重新提交，进入新一轮审核
-        crew.review_status = "pending"
-        crew.reviewed_at = None
-    await db.commit()
+        values["review_status"] = "pending"
+        values["reviewed_at"] = None
+    if values:
+        owner_unchanged = (
+            ConstructionCrew.owner_id.is_(None)
+            if authorized_owner is None
+            else ConstructionCrew.owner_id == authorized_owner
+        )
+        result = await db.execute(
+            update(ConstructionCrew)
+            .where(
+                ConstructionCrew.id == crew.id,
+                owner_unchanged,
+                ConstructionCrew.review_status == authorized_status,
+            )
+            .values(**values)
+            .execution_options(synchronize_session=False)
+        )
+        if result.rowcount != 1:
+            await db.rollback()
+            raise CrewReviewConflict()
+        await db.commit()
     await db.refresh(crew)
     return crew
 
