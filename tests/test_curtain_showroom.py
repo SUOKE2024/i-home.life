@@ -3,11 +3,15 @@
 覆盖端点:
 - GET /api/curtain-showroom/overview   (展厅总览)
 - GET /api/curtain-showroom/products    (展品筛选)
+- POST/GET /api/curtain-showroom/products/{id}/maps/{map_type}  (贴图，上传仅管理员)
 """
+
+import uuid
 
 import pytest
 from httpx import AsyncClient
 
+from app.auth.paseto_handler import create_token
 from app.models.curtain_showroom import (
     CurtainInstallation,
     CurtainLightingPreset,
@@ -17,6 +21,7 @@ from app.models.curtain_showroom import (
     CurtainShowroomArea,
 )
 from app.models.material import Material, MaterialCategory
+from app.models.user import User
 
 
 async def _seed_showroom(db) -> None:
@@ -109,10 +114,18 @@ async def test_curtain_showroom_products_filter(client: AsyncClient, auth_header
     assert len(miss.json()) == 0
 
 
+async def _admin_headers(db) -> dict:
+    user_id = str(uuid.uuid4())
+    db.add(User(id=user_id, phone=f"138{uuid.uuid4().hex[:8]}", name="展厅管理员", role="admin", hashed_password="x"))
+    await db.commit()
+    return {"Authorization": f"Bearer {create_token(user_id, 'admin')}"}
+
+
 @pytest.mark.asyncio
 async def test_curtain_product_texture_upload(client: AsyncClient, auth_headers, db_session):
-    """上传真实面料贴图三件套并回读"""
+    """管理员上传真实面料贴图三件套并回读"""
     await _seed_showroom(db_session)
+    admin_headers = await _admin_headers(db_session)
     products = (await client.get("/api/curtain-showroom/products", headers=auth_headers)).json()
     assert len(products) == 1
     product_id = products[0]["id"]
@@ -122,7 +135,7 @@ async def test_curtain_product_texture_upload(client: AsyncClient, auth_headers,
         resp = await client.post(
             f"/api/curtain-showroom/products/{product_id}/maps/{map_type}",
             files={"file": ("fabric.png", png_bytes, "image/png")},
-            headers=auth_headers,
+            headers=admin_headers,
         )
         assert resp.status_code == 200
         url_field = f"{'texture' if map_type == 'texture' else map_type}_url"
@@ -134,3 +147,20 @@ async def test_curtain_product_texture_upload(client: AsyncClient, auth_headers,
         assert tex.status_code == 200
         assert tex.content == png_bytes
         assert tex.headers["content-type"].startswith("image/png")
+
+
+@pytest.mark.asyncio
+async def test_curtain_product_texture_upload_forbidden_for_non_admin(client: AsyncClient, auth_headers, db_session):
+    """展品目录全店共享，非管理员上传贴图 403 且不落库"""
+    await _seed_showroom(db_session)
+    products = (await client.get("/api/curtain-showroom/products", headers=auth_headers)).json()
+    product_id = products[0]["id"]
+
+    resp = await client.post(
+        f"/api/curtain-showroom/products/{product_id}/maps/texture",
+        files={"file": ("fabric.png", b"\x89PNG\r\n\x1a\nnot-admin", "image/png")},
+        headers=auth_headers,
+    )
+    assert resp.status_code == 403
+    tex = await client.get(f"/api/curtain-showroom/products/{product_id}/maps/texture", headers=auth_headers)
+    assert tex.status_code == 404
