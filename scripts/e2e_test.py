@@ -186,7 +186,9 @@ print("\n[7] 健康检查详情")
 s, d = api("GET", "/health/detail", token=TOKEN)
 check("GET /api/health/detail -> 200", s == 200,
       f"HTTP {s}")
-if s == 200:
+if s == 200 and "checks" not in d:
+    skip("health/detail 子检查明细（仅 admin 会话可见）")
+elif s == 200:
     checks = d.get("checks", {})
     # database 必须 ok
     db_status = checks.get("database", {}).get("status", "unknown")

@@ -28,14 +28,37 @@ from app.config import get_settings
 # ════════════════════════════════════════════════════════════════
 
 
+async def _admin_headers() -> dict:
+    """诊断明细仅对 admin 会话返回；直接落库建管理员并签发 token。"""
+    import uuid
+
+    from app.auth.paseto_handler import create_token
+    from app.database import async_session
+    from app.models.user import User
+
+    user_id = str(uuid.uuid4())
+    async with async_session() as db:
+        db.add(User(
+            id=user_id, phone=f"139{uuid.uuid4().hex[:8]}", name="健康检查管理员",
+            role="admin", hashed_password="x",
+        ))
+        await db.commit()
+    return {"Authorization": f"Bearer {create_token(user_id, 'admin')}"}
+
+
 @pytest.mark.asyncio
 async def test_health_detail_exposes_explicit_degraded_flag(client: AsyncClient):
     """显式输出 degraded / warnings / dependency_errors / readiness_impact。
 
     HTTP 状态码只由 dependency_errors（readiness_impact）决定，配置告警保持 200。
+    匿名调用方只拿到 status/degraded，HTTP 状态码与 admin 视图一致。
     """
-    resp = await client.get("/api/health/detail")
+    resp = await client.get("/api/health/detail", headers=await _admin_headers())
     body = resp.json()
+    anon = await client.get("/api/health/detail")
+    assert anon.status_code == resp.status_code
+    assert set(anon.json()) == {"status", "degraded", "app", "version"}
+    assert anon.json()["status"] == body["status"]
     assert isinstance(body["degraded"], bool)
     for key in ("degraded_reasons", "warnings", "dependency_errors"):
         assert isinstance(body[key], list)
@@ -57,7 +80,7 @@ async def test_health_detail_configuration_warning_keeps_http_200(client: AsyncC
     monkeypatch.setattr(sm_mod.settings, "vault_url", "")
     monkeypatch.setattr(sm_mod.settings, "vault_token", "")
     sm_mod.secret_manager._cached_secrets.clear()
-    resp = await client.get("/api/health/detail")
+    resp = await client.get("/api/health/detail", headers=await _admin_headers())
     assert resp.status_code == 200
     body = resp.json()
     assert body["degraded"] is True
@@ -84,7 +107,7 @@ async def test_health_detail_dependency_error_forces_503(client: AsyncClient, mo
         raise RuntimeError("vault dependency down")
 
     monkeypatch.setattr(sm_mod.secret_manager, "get_health_info", _boom)
-    resp = await client.get("/api/health/detail")
+    resp = await client.get("/api/health/detail", headers=await _admin_headers())
     assert resp.status_code == 503
     body = resp.json()
     assert body["degraded"] is True
@@ -112,7 +135,7 @@ async def test_health_detail_db_dependency_error_returns_503(client: AsyncClient
             return _BoomConn()
 
     monkeypatch.setattr("app.database.engine", _FakeEngine())
-    resp = await client.get("/api/health/detail")
+    resp = await client.get("/api/health/detail", headers=await _admin_headers())
     assert resp.status_code == 503
     body = resp.json()
     assert body["degraded"] is True
