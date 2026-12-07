@@ -15,6 +15,35 @@ async def _register_and_login(client: AsyncClient, phone: str = "13900007001") -
     return token, {"Authorization": f"Bearer {token}"}
 
 
+async def _register_admin() -> dict:
+    """直接通过 DB 创建管理员并签发 token（register 已禁止自注册 admin）"""
+    import uuid as _uuid
+    from app.database import async_session
+    from app.models.user import User
+    from app.auth.paseto_handler import create_token
+
+    user_id = str(_uuid.uuid4())
+    async with async_session() as db:
+        db.add(User(id=user_id, phone=f"139{_uuid.uuid4().hex[:8]}", name="审核管理员", role="admin", hashed_password="x"))
+        await db.commit()
+    return {"Authorization": f"Bearer {create_token(user_id, 'admin')}"}
+
+
+async def _create_approved_worker(client: AsyncClient, headers: dict, admin_headers: dict, payload: dict) -> str:
+    """自助提交档案后由管理员审核通过，信誉数据经审核写入"""
+    verified = {k: payload.pop(k) for k in ("rating", "completed_projects", "years_of_experience") if k in payload}
+    resp = await client.post("/api/workers", json=payload, headers=headers)
+    assert resp.status_code == 201, resp.text
+    worker_id = resp.json()["id"]
+    resp = await client.post(
+        f"/api/workers/{worker_id}/review",
+        json={"action": "approve", **verified},
+        headers=admin_headers,
+    )
+    assert resp.status_code == 200, resp.text
+    return worker_id
+
+
 async def _create_project(client: AsyncClient, headers: dict, name: str = "高阶测试项目") -> str:
     resp = await client.post(
         "/api/projects",
@@ -404,29 +433,32 @@ async def test_designer_match(client: AsyncClient):
     """F35 设计师匹配"""
     token, headers = await _register_and_login(client, "13900007009")
     project_id = await _create_project(client, headers, "设计师匹配测试")
+    admin_headers = await _register_admin()
 
     # 创建 2 个设计师
-    await client.post(
-        "/api/workers",
-        json={
+    await _create_approved_worker(
+        client,
+        headers,
+        admin_headers,
+        {
             "name": "高分设计师", "city": "北京", "district": "朝阳区",
             "role": "designer",
             "role_attributes": {"design_styles": ["modern", "minimal"], "portfolio_count": 80, "awards": 3},
             "qualification": "A", "rating": 4.9, "completed_projects": 80,
             "years_of_experience": 12, "hourly_rate": 280,
         },
-        headers=headers,
     )
-    await client.post(
-        "/api/workers",
-        json={
+    await _create_approved_worker(
+        client,
+        headers,
+        admin_headers,
+        {
             "name": "普通设计师", "city": "天津",
             "role": "designer",
             "role_attributes": {"design_styles": ["chinese"], "portfolio_count": 15, "awards": 0},
             "qualification": "C", "rating": 3.8, "completed_projects": 15,
             "years_of_experience": 2, "hourly_rate": 500,
         },
-        headers=headers,
     )
 
     # 匹配
@@ -459,11 +491,14 @@ async def test_supervisor_and_estimator_match(client: AsyncClient):
     """F35 监理 + 预算师匹配"""
     token, headers = await _register_and_login(client, "13900007010")
     project_id = await _create_project(client, headers, "多角色匹配测试")
+    admin_headers = await _register_admin()
 
     # 创建监理
-    await client.post(
-        "/api/workers",
-        json={
+    await _create_approved_worker(
+        client,
+        headers,
+        admin_headers,
+        {
             "name": "王监理", "city": "北京",
             "role": "supervisor",
             "role_attributes": {
@@ -473,20 +508,20 @@ async def test_supervisor_and_estimator_match(client: AsyncClient):
             "qualification": "A", "rating": 4.7, "completed_projects": 100,
             "years_of_experience": 10, "daily_rate": 800,
         },
-        headers=headers,
     )
 
     # 创建预算师
-    await client.post(
-        "/api/workers",
-        json={
+    await _create_approved_worker(
+        client,
+        headers,
+        admin_headers,
+        {
             "name": "赵预算师", "city": "北京",
             "role": "estimator",
             "role_attributes": {"budget_types": ["main", "soft"], "accuracy_rate": 0.96, "estimated_projects": 150},
             "qualification": "A", "rating": 4.8, "completed_projects": 150,
             "years_of_experience": 8, "hourly_rate": 250,
         },
-        headers=headers,
     )
 
     # 监理匹配

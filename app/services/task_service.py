@@ -224,7 +224,10 @@ async def rank_candidates(
         if user:
             # 根据任务角色查询对应的经验/评分数据
             if task.claim_role == "designer":
-                worker_stmt = select(ServiceWorker).where(ServiceWorker.phone == user.phone)
+                worker_stmt = select(ServiceWorker).where(
+                    ServiceWorker.phone == user.phone,
+                    ServiceWorker.review_status == "approved",
+                )
                 worker_result = await db.execute(worker_stmt)
                 worker = worker_result.scalar_one_or_none()
                 if worker:

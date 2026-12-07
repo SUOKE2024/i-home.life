@@ -1,10 +1,15 @@
 """F35 服务者匹配 Pydantic 模型"""
 
 from datetime import datetime
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
 class ServiceWorkerCreate(BaseModel):
+    """自助创建档案：rating / completed_projects / years_of_experience / status 不接受调用方提交，
+    档案以 pending 入库，管理员审核通过前不对他人可见、不参与匹配。"""
+
     name: str
     phone: str | None = None
     avatar_url: str | None = None
@@ -16,15 +21,21 @@ class ServiceWorkerCreate(BaseModel):
     )
     role_attributes: dict | None = None
     qualification: str = "B"
-    rating: float = 4.0
-    completed_projects: int = 0
-    years_of_experience: int = 1
     hourly_rate: int = 200
     daily_rate: int = 800
-    status: str = "available"
     introduction: str | None = None
     certifications: list[str] | None = None
     portfolio_urls: list[str] | None = None
+
+
+class ServiceWorkerReview(BaseModel):
+    """管理员入驻审核：核验后的信誉数据只能经此写入"""
+
+    action: Literal["approve", "reject"]
+    rating: float | None = Field(default=None, ge=0, le=5)
+    completed_projects: int | None = Field(default=None, ge=0)
+    years_of_experience: int | None = Field(default=None, ge=0)
+    qualification: str | None = None
 
 
 class ServiceWorkerResponse(BaseModel):
@@ -43,6 +54,7 @@ class ServiceWorkerResponse(BaseModel):
     hourly_rate: int
     daily_rate: int
     status: str
+    review_status: str
     introduction: str | None
     certifications: list[str]
     portfolio_urls: list[str]
