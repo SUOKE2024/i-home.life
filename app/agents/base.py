@@ -1102,7 +1102,7 @@ class BaseAgent:
 
     # v1.13.0: 并行执行同一轮工具调用（受 parallel_tool_calls_enabled 门控）
     async def _execute_tool_calls(
-        self, tool_calls: list[dict], db, project_id: str,
+        self, tool_calls: list[dict], db, project_id: str, user_id: str = "",
     ) -> list[Any]:
         """执行同一轮的多个 tool_calls。并行（gather）或串行，保持结果顺序。
 
@@ -1120,7 +1120,7 @@ class BaseAgent:
             return await asyncio.gather(*[
                 tool_registry.execute(
                     tc["name"], tc["arguments"],
-                    _db=None, _project_id=project_id,
+                    _db=None, _project_id=project_id, _user_id=user_id,
                     _agent_id=self.agent_name, _model_source=self.provider,
                 ) for tc in tool_calls
             ])
@@ -1128,7 +1128,7 @@ class BaseAgent:
         for tc in tool_calls:
             results.append(await tool_registry.execute(
                 tc["name"], tc["arguments"],
-                _db=db, _project_id=project_id,
+                _db=db, _project_id=project_id, _user_id=user_id,
                 _agent_id=self.agent_name, _model_source=self.provider,
             ))
         return results
@@ -1245,7 +1245,7 @@ class BaseAgent:
             # 2026 工具调用指南（zylos.ai）：并行执行多个独立数据源调用，
             # 5 个 200ms 数据源串行 1000ms → 并行 ≈ 200ms（5x 提速）。
             # 受 parallel_tool_calls_enabled 门控；关闭则回退串行（零回归）。
-            exec_results = await self._execute_tool_calls(tool_calls, db, project_id)
+            exec_results = await self._execute_tool_calls(tool_calls, db, project_id, user_id)
 
             for tc, exec_result in zip(tool_calls, exec_results):
                 tool_calls_history.append({
