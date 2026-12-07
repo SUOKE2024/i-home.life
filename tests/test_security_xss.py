@@ -26,6 +26,8 @@ import uuid
 import pytest
 from httpx import AsyncClient
 
+from tests.catalog_helpers import catalog_publisher_headers
+
 
 # ── XSS payload 集合 ──────────────────────────────────────
 XSS_SCRIPT_PAYLOAD = "<script>alert('xss')</script>"
@@ -170,12 +172,13 @@ class TestXssProtection:
         验证物料创建端点不返回 500，响应为合法 JSON。
         """
         token, headers = await _register_and_login(client, f"139{str(uuid.uuid4().int)[:8]}")
+        pub_headers = await catalog_publisher_headers(client)
 
         # 先创建物料分类
         cat_resp = await client.post(
             "/api/materials/categories",
             json={"name": "XSS测试分类", "code": f"xss_{uuid.uuid4().hex[:8]}"},
-            headers=headers,
+            headers=pub_headers,
         )
         assert cat_resp.status_code == 201, f"创建分类失败: {cat_resp.text[:300]!r}"
         cat_id = cat_resp.json()["id"]
@@ -192,7 +195,7 @@ class TestXssProtection:
                 "brand": XSS_SCRIPT_PAYLOAD,
                 "spec": XSS_EVENT_PAYLOAD,
             },
-            headers=headers,
+            headers=pub_headers,
         )
         assert resp.status_code != 500, f"XSS payload 导致 500: {resp.text[:300]!r}"
         assert resp.status_code == 201, (
@@ -364,10 +367,11 @@ class TestHtmlEndpointXssProtection:
         project_id = await _create_project(client, headers, "BOM导出XSS测试")
 
         # 创建物料分类 + 物料（name 含 XSS）
+        pub_headers = await catalog_publisher_headers(client)
         cat_resp = await client.post(
             "/api/materials/categories",
             json={"name": "BOM XSS 分类", "code": f"bom_xss_{uuid.uuid4().hex[:8]}"},
-            headers=headers,
+            headers=pub_headers,
         )
         assert cat_resp.status_code == 201, f"创建分类失败: {cat_resp.text[:300]!r}"
         cat_id = cat_resp.json()["id"]
@@ -382,7 +386,7 @@ class TestHtmlEndpointXssProtection:
                 "unit": "㎡",
                 "brand": XSS_IMG_PAYLOAD,
             },
-            headers=headers,
+            headers=pub_headers,
         )
         assert mat_resp.status_code == 201, f"创建物料失败: {mat_resp.text[:300]!r}"
         material_id = mat_resp.json()["id"]

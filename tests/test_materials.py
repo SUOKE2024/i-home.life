@@ -2,6 +2,7 @@ import pytest
 from httpx import AsyncClient
 
 from app.models import Floor, Room, MaterialCategory, Material
+from tests.catalog_helpers import catalog_publisher_headers
 
 
 async def _register_and_login(client: AsyncClient) -> str:
@@ -17,16 +18,17 @@ async def _create_category_and_material(
     mat_name: str, mat_sku: str, unit_price: float = 100.0, unit: str = "㎡",
 ):
     """工具：创建分类+物料，返回 (cat_id, mat_id)"""
+    pub_headers = await catalog_publisher_headers(client)
     cat_resp = await client.post(
         "/api/materials/categories",
         json={"name": cat_name, "code": cat_code},
-        headers={"Authorization": f"Bearer {token}"},
+        headers=pub_headers,
     )
     cat_id = cat_resp.json()["id"]
     mat_resp = await client.post(
         "/api/materials",
         json={"category_id": cat_id, "name": mat_name, "sku": mat_sku, "unit_price": unit_price, "unit": unit},
-        headers={"Authorization": f"Bearer {token}"},
+        headers=pub_headers,
     )
     return cat_id, mat_resp.json()["id"]
 
@@ -52,11 +54,10 @@ async def test_list_categories(client: AsyncClient):
 
 @pytest.mark.asyncio
 async def test_create_category(client: AsyncClient):
-    token = await _register_and_login(client)
     response = await client.post(
         "/api/materials/categories",
         json={"name": "测试分类", "code": "test_cat"},
-        headers={"Authorization": f"Bearer {token}"},
+        headers=await catalog_publisher_headers(client),
     )
     assert response.status_code == 201
     data = response.json()
@@ -75,18 +76,18 @@ async def test_list_materials(client: AsyncClient):
 
 @pytest.mark.asyncio
 async def test_create_material(client: AsyncClient):
-    token = await _register_and_login(client)
+    pub_headers = await catalog_publisher_headers(client)
     cat_resp = await client.post(
         "/api/materials/categories",
         json={"name": "临时分类", "code": "tmp_cat"},
-        headers={"Authorization": f"Bearer {token}"},
+        headers=pub_headers,
     )
     cat_id = cat_resp.json()["id"]
 
     response = await client.post(
         "/api/materials",
         json={"category_id": cat_id, "name": "测试物料", "sku": "TEST-001", "unit_price": 100.0},
-        headers={"Authorization": f"Bearer {token}"},
+        headers=pub_headers,
     )
     assert response.status_code == 201
     data = response.json()
@@ -97,17 +98,18 @@ async def test_create_material(client: AsyncClient):
 @pytest.mark.asyncio
 async def test_get_material_by_id(client: AsyncClient):
     token = await _register_and_login(client)
+    pub_headers = await catalog_publisher_headers(client)
     cat_resp = await client.post(
         "/api/materials/categories",
         json={"name": "查找分类", "code": "find_cat"},
-        headers={"Authorization": f"Bearer {token}"},
+        headers=pub_headers,
     )
     cat_id = cat_resp.json()["id"]
 
     create_resp = await client.post(
         "/api/materials",
         json={"category_id": cat_id, "name": "查找物料", "sku": "FIND-001", "unit_price": 50.0},
-        headers={"Authorization": f"Bearer {token}"},
+        headers=pub_headers,
     )
     mat_id = create_resp.json()["id"]
 
@@ -122,17 +124,18 @@ async def test_get_material_by_id(client: AsyncClient):
 @pytest.mark.asyncio
 async def test_add_bom_item(client: AsyncClient):
     token = await _register_and_login(client)
+    pub_headers = await catalog_publisher_headers(client)
     cat_resp = await client.post(
         "/api/materials/categories",
         json={"name": "BOM分类", "code": "bom_cat"},
-        headers={"Authorization": f"Bearer {token}"},
+        headers=pub_headers,
     )
     cat_id = cat_resp.json()["id"]
 
     mat_resp = await client.post(
         "/api/materials",
         json={"category_id": cat_id, "name": "BOM物料", "sku": "BOM-001", "unit_price": 200.0},
-        headers={"Authorization": f"Bearer {token}"},
+        headers=pub_headers,
     )
     mat_id = mat_resp.json()["id"]
 
@@ -180,17 +183,18 @@ async def test_add_bom_item_material_not_found_404(client: AsyncClient):
 @pytest.mark.asyncio
 async def test_get_project_bom(client: AsyncClient):
     token = await _register_and_login(client)
+    pub_headers = await catalog_publisher_headers(client)
     cat_resp = await client.post(
         "/api/materials/categories",
         json={"name": "BOM2分类", "code": "bom2_cat"},
-        headers={"Authorization": f"Bearer {token}"},
+        headers=pub_headers,
     )
     cat_id = cat_resp.json()["id"]
 
     mat_resp = await client.post(
         "/api/materials",
         json={"category_id": cat_id, "name": "BOM2", "sku": "BOM2-001", "unit_price": 100.0},
-        headers={"Authorization": f"Bearer {token}"},
+        headers=pub_headers,
     )
     mat_id = mat_resp.json()["id"]
 
@@ -218,17 +222,18 @@ async def test_get_project_bom(client: AsyncClient):
 @pytest.mark.asyncio
 async def test_delete_bom_item(client: AsyncClient):
     token = await _register_and_login(client)
+    pub_headers = await catalog_publisher_headers(client)
     cat_resp = await client.post(
         "/api/materials/categories",
         json={"name": "删除分类", "code": "del_cat"},
-        headers={"Authorization": f"Bearer {token}"},
+        headers=pub_headers,
     )
     cat_id = cat_resp.json()["id"]
 
     mat_resp = await client.post(
         "/api/materials",
         json={"category_id": cat_id, "name": "删除物料", "sku": "DEL-001", "unit_price": 10.0},
-        headers={"Authorization": f"Bearer {token}"},
+        headers=pub_headers,
     )
     mat_id = mat_resp.json()["id"]
 
@@ -290,7 +295,7 @@ async def test_list_materials_by_category(client: AsyncClient):
     await client.post(
         "/api/materials",
         json={"category_id": cat_a_id, "name": "物料A2", "sku": "CAT_A_002", "unit_price": 50.0},
-        headers={"Authorization": f"Bearer {token}"},
+        headers=await catalog_publisher_headers(client),
     )
 
     headers = {"Authorization": f"Bearer {token}"}
@@ -340,7 +345,7 @@ async def test_search_materials_by_keyword(client: AsyncClient):
             "category_id": data[0]["category_id"], "name": "搜索品牌物料",
             "sku": "SEARCH-BRAND-001", "brand": "多乐士", "unit_price": 1.0,
         },
-        headers=headers,
+        headers=await catalog_publisher_headers(client),
     )
     resp_brand = await client.get("/api/materials?keyword=多乐士", headers=headers)
     assert len(resp_brand.json()) == 1
@@ -366,12 +371,13 @@ async def test_generate_bom_floorplan_placeholder_fallback(client: AsyncClient):
     应经验法兜底 201 而非 404；quantity_source=empirical + 户型占位 fallback_note 诚实标注。"""
     token = await _register_and_login(client)
     # 建分类与物料（覆盖 flooring/wall/ceiling）
+    pub_headers = await catalog_publisher_headers(client)
     cat_ids = {}
     for code, name in (("flooring", "地面材料"), ("wall", "墙面材料"), ("ceiling", "顶面材料")):
         cat = await client.post(
             "/api/materials/categories",
             json={"name": name, "code": code},
-            headers={"Authorization": f"Bearer {token}"},
+            headers=pub_headers,
         )
         cat_ids[code] = cat.json()["id"]
     for code, mat_name in (("flooring", "地板"), ("wall", "乳胶漆"), ("ceiling", "石膏板")):
@@ -379,7 +385,7 @@ async def test_generate_bom_floorplan_placeholder_fallback(client: AsyncClient):
             "/api/materials",
             json={"category_id": cat_ids[code], "name": mat_name, "sku": f"SKU-{code}",
                   "unit_price": 100.0, "unit": "桶" if code == "wall" else "㎡"},
-            headers={"Authorization": f"Bearer {token}"},
+            headers=pub_headers,
         )
     proj_id = await _create_project(client, token, "户型占位项目")
     # 仅建户型占位（room_status 有房间名，不建 Floor/Room 行）
@@ -413,12 +419,13 @@ async def test_generate_bom_placeholder_no_area(client: AsyncClient):
     total_area=0、room_status 为空）时，应经验法兜底 201 而非 404；
     quantity_source=empirical + fallback_note 诚实标注（QA 建议 P3-2 回归锁定）。"""
     token = await _register_and_login(client)
+    pub_headers = await catalog_publisher_headers(client)
     cat_ids = {}
     for code, name in (("flooring", "地面材料"), ("wall", "墙面材料"), ("ceiling", "顶面材料")):
         cat = await client.post(
             "/api/materials/categories",
             json={"name": name, "code": code},
-            headers={"Authorization": f"Bearer {token}"},
+            headers=pub_headers,
         )
         cat_ids[code] = cat.json()["id"]
     for code, mat_name in (("flooring", "地板"), ("wall", "乳胶漆"), ("ceiling", "石膏板")):
@@ -426,7 +433,7 @@ async def test_generate_bom_placeholder_no_area(client: AsyncClient):
             "/api/materials",
             json={"category_id": cat_ids[code], "name": mat_name, "sku": f"SKU-NOAREA-{code}",
                   "unit_price": 100.0, "unit": "桶" if code == "wall" else "㎡"},
-            headers={"Authorization": f"Bearer {token}"},
+            headers=pub_headers,
         )
     proj_id = await _create_project(client, token, "户型占位无面积项目")
     # 与生产 QA 一致：仅 room_count>0，无 total_area/room_status/几何 data

@@ -18,6 +18,7 @@ from app.models.material import Material, MaterialCategory
 from app.models.project import Floor, Room
 from app.services import eco_material_service
 from app.services.material_service import generate_bom_for_project, recommend_materials
+from tests.catalog_helpers import catalog_publisher_headers
 
 
 async def _auth_headers(client: AsyncClient, phone: str = "13930050001") -> dict:
@@ -34,10 +35,11 @@ async def _create_category_and_material(
     mat_name: str, mat_sku: str, unit_price: float = 100.0,
 ) -> tuple[str, str]:
     """创建物料分类 + 材料，返回 (cat_id, mat_id)"""
+    pub_headers = await catalog_publisher_headers(client)
     cat_resp = await client.post(
         "/api/materials/categories",
         json={"name": cat_name, "code": cat_code},
-        headers=headers,
+        headers=pub_headers,
     )
     assert cat_resp.status_code == 201
     cat_id = cat_resp.json()["id"]
@@ -47,7 +49,7 @@ async def _create_category_and_material(
             "category_id": cat_id, "name": mat_name, "sku": mat_sku,
             "unit": "㎡", "unit_price": unit_price, "brand": "测试品牌",
         },
-        headers=headers,
+        headers=pub_headers,
     )
     assert mat_resp.status_code == 201, mat_resp.text
     return cat_id, mat_resp.json()["id"]
@@ -270,10 +272,11 @@ async def test_validate_missing_material_404(client: AsyncClient):
 async def test_alternatives(client: AsyncClient):
     """同分类环保同级/更优替代推荐"""
     headers = await _auth_headers(client, "13930050010")
+    pub_headers = await catalog_publisher_headers(client)
     cat_resp = await client.post(
         "/api/materials/categories",
         json={"name": "环保分类-替代", "code": "eco_cat_alt"},
-        headers=headers,
+        headers=pub_headers,
     )
     assert cat_resp.status_code == 201
     cat_id = cat_resp.json()["id"]
@@ -290,7 +293,7 @@ async def test_alternatives(client: AsyncClient):
                 "category_id": cat_id, "name": name, "sku": sku,
                 "unit": "㎡", "unit_price": price,
             },
-            headers=headers,
+            headers=pub_headers,
         )
         assert resp.status_code == 201
         material_ids[sku] = resp.json()["id"]

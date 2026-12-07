@@ -1,6 +1,8 @@
 import pytest
 from httpx import AsyncClient
 
+from tests.catalog_helpers import catalog_publisher_headers
+
 
 async def _register_and_login(client: AsyncClient) -> str:
     resp = await client.post(
@@ -47,17 +49,18 @@ async def test_list_suppliers_requires_auth(client: AsyncClient):
 @pytest.mark.asyncio
 async def test_create_quotation(client: AsyncClient):
     token = await _register_and_login(client)
+    pub_headers = await catalog_publisher_headers(client)
     cat_resp = await client.post(
         "/api/materials/categories",
         json={"name": "报价分类", "code": "quot_cat"},
-        headers={"Authorization": f"Bearer {token}"},
+        headers=pub_headers,
     )
     cat_id = cat_resp.json()["id"]
 
     mat_resp = await client.post(
         "/api/materials",
         json={"category_id": cat_id, "name": "报价物料", "sku": "QUOT-001", "unit_price": 300.0},
-        headers={"Authorization": f"Bearer {token}"},
+        headers=pub_headers,
     )
     mat_id = mat_resp.json()["id"]
 
@@ -88,17 +91,18 @@ async def test_create_quotation(client: AsyncClient):
 @pytest.mark.asyncio
 async def test_create_order(client: AsyncClient):
     token = await _register_and_login(client)
+    pub_headers = await catalog_publisher_headers(client)
     cat_resp = await client.post(
         "/api/materials/categories",
         json={"name": "订单分类", "code": "ord_cat"},
-        headers={"Authorization": f"Bearer {token}"},
+        headers=pub_headers,
     )
     cat_id = cat_resp.json()["id"]
 
     mat_resp = await client.post(
         "/api/materials",
         json={"category_id": cat_id, "name": "订单物料", "sku": "ORD-001", "unit_price": 500.0},
-        headers={"Authorization": f"Bearer {token}"},
+        headers=pub_headers,
     )
     mat_id = mat_resp.json()["id"]
 

@@ -21,12 +21,15 @@ from app.schemas.material import (
     BOMSummaryResponse,
 )
 from app.auth import get_current_user
-from app.rbac import verify_project_access
+from app.rbac import PermissionChecker, verify_project_access
 from app.models.project import Project
 from app.services import material_service
 from app.ws import ws_manager
 
 router = APIRouter(prefix="/materials", tags=["物料"])
+
+# 共享建材目录对全体用户可见并参与 BOM 自动匹配，写入仅限 material:write（默认 supplier/admin）
+require_material_write = PermissionChecker("material:write")
 
 
 @router.get("/categories", response_model=list[MaterialCategoryResponse])
@@ -55,7 +58,7 @@ async def list_categories(
 @router.post("/categories", response_model=MaterialCategoryResponse, status_code=status.HTTP_201_CREATED)
 async def create_category(
     data: MaterialCategoryCreate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_material_write),
     db: AsyncSession = Depends(get_db),
 ):
     category = await material_service.create_category(db, data.model_dump())
@@ -110,7 +113,7 @@ async def get_material(
 @router.post("", response_model=MaterialResponse, status_code=status.HTTP_201_CREATED)
 async def create_material(
     data: MaterialCreate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_material_write),
     db: AsyncSession = Depends(get_db),
 ):
     material = await material_service.create_material(db, data.model_dump())

@@ -17,6 +17,7 @@ from starlette.routing import Mount
 from app.models import procurement_enhanced  # noqa: F401
 from app.main import app
 from app.api import procurement_enhanced as procurement_enhanced_api
+from tests.catalog_helpers import catalog_publisher_headers
 
 # 确保增强路由已注册
 _enhanced_registered = any(
@@ -65,10 +66,11 @@ async def _create_bom_and_suppliers(
 ) -> tuple[str, str]:
     """创建物料分类 + 物料 + BOM 物料 + 供应商 + 比价报告，返回 (comparison_id, bom_id)"""
     # 创建物料分类
+    pub_headers = await catalog_publisher_headers(client)
     cat_resp = await client.post(
         "/api/materials/categories",
         json={"name": "IDOR测试分类", "code": "idor-test"},
-        headers=headers,
+        headers=pub_headers,
     )
     assert cat_resp.status_code == 201, cat_resp.text
     cat_id = cat_resp.json()["id"]
@@ -85,7 +87,7 @@ async def _create_bom_and_suppliers(
             "brand": "测试品牌",
             "spec": "800×800mm",
         },
-        headers=headers,
+        headers=pub_headers,
     )
     assert mat_resp.status_code == 201, mat_resp.text
     material_id = mat_resp.json()["id"]

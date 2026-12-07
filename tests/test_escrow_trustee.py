@@ -15,6 +15,7 @@ from httpx import AsyncClient
 
 from app.models import escrow_trustee  # noqa: F401
 from app.models import procurement_enhanced  # noqa: F401
+from tests.catalog_helpers import catalog_publisher_headers
 
 
 async def _auth_headers(client: AsyncClient, phone: str = "13930040001") -> dict:
@@ -38,10 +39,11 @@ async def _create_escrow_payment(
     client: AsyncClient, headers: dict, project_id: str, idx: int,
 ) -> str:
     """复用 F34 担保支付流程创建 EscrowPayment，返回 payment id"""
+    pub_headers = await catalog_publisher_headers(client)
     cat_resp = await client.post(
         "/api/materials/categories",
         json={"name": f"托管分类{idx}", "code": f"trustee_cat_{idx}"},
-        headers=headers,
+        headers=pub_headers,
     )
     assert cat_resp.status_code == 201
     cat_id = cat_resp.json()["id"]
@@ -51,7 +53,7 @@ async def _create_escrow_payment(
             "category_id": cat_id, "name": "托管测试材料",
             "sku": f"TR-{idx}", "unit": "㎡", "unit_price": 200.0,
         },
-        headers=headers,
+        headers=pub_headers,
     )
     assert mat_resp.status_code == 201
     material_id = mat_resp.json()["id"]
