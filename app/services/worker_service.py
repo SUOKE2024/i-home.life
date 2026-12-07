@@ -2,7 +2,7 @@
 
 import json
 
-from sqlalchemy import select, or_
+from sqlalchemy import select, update, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.service_worker import ServiceWorker, ServiceWorkerMatch
@@ -684,13 +684,26 @@ async def get_project_worker_matches(
 
 
 async def update_worker_match_status(
-    db: AsyncSession, match_id: str, status: str
+    db: AsyncSession, match: ServiceWorkerMatch, status: str, authorized_project_id: str
 ) -> ServiceWorkerMatch | None:
-    result = await db.execute(select(ServiceWorkerMatch).where(ServiceWorkerMatch.id == match_id))
-    match = result.scalar_one_or_none()
-    if not match:
+    """对已通过项目归属校验的 match 实例更新状态。
+
+    调用方须先以 match.project_id 完成 verify_project_access，再传入同一实例与该 project_id；
+    写入以 id + 授权时的 project_id + 读取时的 status 为条件，记录在授权后被改动则不写入并返回 None。
+    """
+    result = await db.execute(
+        update(ServiceWorkerMatch)
+        .where(
+            ServiceWorkerMatch.id == match.id,
+            ServiceWorkerMatch.project_id == authorized_project_id,
+            ServiceWorkerMatch.status == match.status,
+        )
+        .values(status=status)
+        .execution_options(synchronize_session=False)
+    )
+    if result.rowcount != 1:
+        await db.rollback()
         return None
-    match.status = status
     await db.commit()
-    await db.refresh(match)
+    await db.refresh(match, attribute_names=["status", "project_id", "updated_at"])
     return match

@@ -274,13 +274,16 @@ async def update_match_status(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    match = await crew_service.update_match_status(db, match_id, new_status)
+    match = await _load_match_with_crew(db, match_id)
     if not match:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="匹配记录不存在")
-    refreshed = await _load_match_with_crew(db, match_id)
-    await verify_project_access(project_id=refreshed.project_id, current_user=current_user, db=db)
-    resp = _match_to_response(refreshed)
-    await ws_manager.broadcast_to_project(refreshed.project_id, "crew.status_changed", resp.model_dump())
+    project_id = match.project_id
+    await verify_project_access(project_id=project_id, current_user=current_user, db=db)
+    updated = await crew_service.update_match_status(db, match, new_status, project_id)
+    if updated is None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="匹配记录已变更，请刷新后重试")
+    resp = _match_to_response(updated)
+    await ws_manager.broadcast_to_project(project_id, "crew.status_changed", resp.model_dump())
     return resp
 
 

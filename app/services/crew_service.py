@@ -4,7 +4,7 @@ import json
 from collections import Counter
 from datetime import datetime, timezone, timedelta
 
-from sqlalchemy import select, or_, desc
+from sqlalchemy import select, update, or_, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.construction_crew import ConstructionCrew, CrewMatch, CrewBenefit
@@ -389,18 +389,29 @@ async def get_project_matches(db: AsyncSession, project_id: str) -> list[CrewMat
 
 
 async def update_match_status(
-    db: AsyncSession, match_id: str, status: str
+    db: AsyncSession, match: CrewMatch, status: str, authorized_project_id: str
 ) -> CrewMatch | None:
-    result = await db.execute(
-        select(CrewMatch).where(CrewMatch.id == match_id)
-    )
-    match = result.scalar_one_or_none()
-    if not match:
-        return None
+    """对已通过项目归属校验的 match 实例执行状态迁移。
+
+    调用方须先以 match.project_id 完成 verify_project_access，再传入同一实例与该 project_id；
+    写入以 id + 授权时的 project_id + 读取时的 status 为条件，记录在授权后被改动则不写入并返回 None。
+    """
     _assert_match_transition(match, "update_status", status)
-    match.status = status
+    result = await db.execute(
+        update(CrewMatch)
+        .where(
+            CrewMatch.id == match.id,
+            CrewMatch.project_id == authorized_project_id,
+            CrewMatch.status == match.status,
+        )
+        .values(status=status)
+        .execution_options(synchronize_session=False)
+    )
+    if result.rowcount != 1:
+        await db.rollback()
+        return None
     await db.commit()
-    await db.refresh(match)
+    await db.refresh(match, attribute_names=["status", "project_id", "updated_at"])
     return match
 
 
