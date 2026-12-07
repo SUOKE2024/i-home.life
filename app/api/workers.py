@@ -12,11 +12,12 @@ from app.models.service_worker import ServiceWorker, ServiceWorkerMatch
 from app.schemas.service_worker import (
     ServiceWorkerCreate,
     ServiceWorkerResponse,
+    ServiceWorkerReview,
     WorkerMatchRequest,
     WorkerMatchResponse,
 )
 from app.auth import get_current_user
-from app.rbac import verify_project_access
+from app.rbac import require_admin, verify_project_access
 from app.services import worker_service
 from app.services.worker_service import parse_json_field
 from app.ws import ws_manager
@@ -41,6 +42,7 @@ def _worker_to_response(worker: ServiceWorker) -> ServiceWorkerResponse:
         hourly_rate=worker.hourly_rate,
         daily_rate=worker.daily_rate,
         status=worker.status,
+        review_status=worker.review_status,
         introduction=worker.introduction,
         certifications=parse_json_field(worker.certifications, []),
         portfolio_urls=parse_json_field(worker.portfolio_urls, []),
@@ -84,8 +86,16 @@ async def list_workers(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """服务者列表（支持 role/city/status 过滤）"""
-    workers = await worker_service.list_workers(db, role=role, city=city, status_filter=status_filter, limit=limit)
+    """服务者列表（支持 role/city/status 过滤；非管理员仅见已审核档案与本人提交的档案）"""
+    workers = await worker_service.list_workers(
+        db,
+        role=role,
+        city=city,
+        status_filter=status_filter,
+        limit=limit,
+        viewer_id=current_user.id,
+        is_admin=current_user.role == "admin",
+    )
     return [_worker_to_response(w) for w in workers]
 
 
@@ -95,8 +105,8 @@ async def create_worker(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """创建服务者档案"""
-    worker = await worker_service.create_worker(db, data.model_dump())
+    """创建服务者档案（绑定调用方，pending 待管理员审核后才参与匹配）"""
+    worker = await worker_service.create_worker(db, data.model_dump(), owner_id=current_user.id)
     return _worker_to_response(worker)
 
 
@@ -106,7 +116,34 @@ async def get_worker(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    worker = await worker_service.get_worker(db, worker_id)
+    worker = await worker_service.get_worker(
+        db, worker_id, viewer_id=current_user.id, is_admin=current_user.role == "admin"
+    )
+    if not worker:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="服务者不存在")
+    return _worker_to_response(worker)
+
+
+@router.post("/{worker_id}/review", response_model=ServiceWorkerResponse)
+async def review_worker(
+    worker_id: str,
+    data: ServiceWorkerReview,
+    current_user: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """管理员审核服务者档案：approve 通过（可写入核验后的评分/完工数/从业年限）/ reject 驳回"""
+    try:
+        worker = await worker_service.review_worker(
+            db,
+            worker_id,
+            action=data.action,
+            rating=data.rating,
+            completed_projects=data.completed_projects,
+            years_of_experience=data.years_of_experience,
+            qualification=data.qualification,
+        )
+    except worker_service.WorkerReviewError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=e.message)
     if not worker:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="服务者不存在")
     return _worker_to_response(worker)
@@ -161,7 +198,8 @@ async def list_project_matches(
     await verify_project_access(project_id=project_id, current_user=current_user, db=db)
     result = await db.execute(
         select(ServiceWorkerMatch)
-        .where(ServiceWorkerMatch.project_id == project_id)
+        .join(ServiceWorker, ServiceWorker.id == ServiceWorkerMatch.worker_id)
+        .where(ServiceWorkerMatch.project_id == project_id, ServiceWorker.review_status == "approved")
         .options(selectinload(ServiceWorkerMatch.worker))
         .order_by(ServiceWorkerMatch.match_score.desc())
         .offset(skip)

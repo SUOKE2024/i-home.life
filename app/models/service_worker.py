@@ -58,6 +58,12 @@ class ServiceWorker(Base):
 
     # 在岗状态：available / busy / offline
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="available")
+    # 档案提交人（自助创建时绑定调用方；历史/种子数据为空）
+    owner_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("users.id"), nullable=True, index=True)
+    # 入驻审核状态：pending / approved / rejected（rating/completed_projects/years_of_experience 仅审核时由管理员写入）
+    review_status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="pending", server_default="pending", index=True
+    )
     introduction: Mapped[str | None] = mapped_column(Text, nullable=True)
     # 资质证书（JSON 数组）
     certifications: Mapped[str | None] = mapped_column(Text, nullable=True)

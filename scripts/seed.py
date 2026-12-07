@@ -339,6 +339,7 @@ async def seed():
             ),
         ]
         for w in workers:
+            w.review_status = "approved"
             db.add(w)
 
         await db.commit()

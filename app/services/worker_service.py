@@ -10,8 +10,39 @@ from app.models.service_worker import ServiceWorker, ServiceWorkerMatch
 
 # ── 档案 CRUD ──
 
-async def get_worker(db: AsyncSession, worker_id: str) -> ServiceWorker | None:
-    result = await db.execute(select(ServiceWorker).where(ServiceWorker.id == worker_id))
+# 自助创建允许写入的字段；信誉/状态/归属/审核字段由服务端或管理员审核决定
+_SELF_SERVICE_FIELDS = frozenset({
+    "name", "phone", "avatar_url", "city", "district", "role", "role_attributes",
+    "qualification", "hourly_rate", "daily_rate", "introduction", "certifications", "portfolio_urls",
+})
+
+
+class WorkerReviewError(Exception):
+    def __init__(self, message: str):
+        self.message = message
+        super().__init__(message)
+
+
+def _visible_to(viewer_id: str | None, is_admin: bool):
+    """非管理员只能看到已审核通过的档案和自己提交的档案"""
+    if is_admin:
+        return None
+    if viewer_id:
+        return or_(ServiceWorker.review_status == "approved", ServiceWorker.owner_id == viewer_id)
+    return ServiceWorker.review_status == "approved"
+
+
+async def get_worker(
+    db: AsyncSession,
+    worker_id: str,
+    viewer_id: str | None = None,
+    is_admin: bool = False,
+) -> ServiceWorker | None:
+    stmt = select(ServiceWorker).where(ServiceWorker.id == worker_id)
+    visibility = _visible_to(viewer_id, is_admin)
+    if visibility is not None:
+        stmt = stmt.where(visibility)
+    result = await db.execute(stmt)
     return result.scalar_one_or_none()
 
 
@@ -21,8 +52,13 @@ async def list_workers(
     city: str | None = None,
     status_filter: str | None = None,
     limit: int = 50,
+    viewer_id: str | None = None,
+    is_admin: bool = False,
 ) -> list[ServiceWorker]:
     stmt = select(ServiceWorker)
+    visibility = _visible_to(viewer_id, is_admin)
+    if visibility is not None:
+        stmt = stmt.where(visibility)
     if role:
         stmt = stmt.where(ServiceWorker.role == role)
     if city:
@@ -34,14 +70,49 @@ async def list_workers(
     return list(result.scalars().all())
 
 
-async def create_worker(db: AsyncSession, data: dict) -> ServiceWorker:
+async def create_worker(db: AsyncSession, data: dict, owner_id: str) -> ServiceWorker:
+    data = {k: v for k, v in data.items() if k in _SELF_SERVICE_FIELDS}
     # JSON 字段序列化
     for field in ("role_attributes", "certifications", "portfolio_urls"):
         val = data.pop(field, None)
         if val is not None and not isinstance(val, str):
             data[field] = json.dumps(val, ensure_ascii=False)
-    worker = ServiceWorker(**data)
+    worker = ServiceWorker(**data, owner_id=owner_id, review_status="pending")
     db.add(worker)
+    await db.commit()
+    await db.refresh(worker)
+    return worker
+
+
+async def review_worker(
+    db: AsyncSession,
+    worker_id: str,
+    action: str,
+    rating: float | None = None,
+    completed_projects: int | None = None,
+    years_of_experience: int | None = None,
+    qualification: str | None = None,
+) -> ServiceWorker | None:
+    """管理员审核档案：approve 时可同时写入核验后的信誉数据（仅 pending 可审核）"""
+    worker = await get_worker(db, worker_id, is_admin=True)
+    if not worker:
+        return None
+    if worker.review_status != "pending":
+        raise WorkerReviewError(f"服务者当前状态「{worker.review_status}」不可审核，仅 pending 待审核状态可操作")
+    if action == "approve":
+        worker.review_status = "approved"
+        if rating is not None:
+            worker.rating = rating
+        if completed_projects is not None:
+            worker.completed_projects = completed_projects
+        if years_of_experience is not None:
+            worker.years_of_experience = years_of_experience
+        if qualification is not None:
+            worker.qualification = qualification
+    elif action == "reject":
+        worker.review_status = "rejected"
+    else:
+        raise WorkerReviewError(f"非法审核操作「{action}」，仅支持 approve / reject")
     await db.commit()
     await db.refresh(worker)
     return worker
@@ -603,6 +674,7 @@ async def match_workers(
     # 候选筛选
     stmt = select(ServiceWorker).where(
         ServiceWorker.role == role,
+        ServiceWorker.review_status == "approved",
         ServiceWorker.status != "offline",
         ServiceWorker.rating >= min_rating,
         ServiceWorker.years_of_experience >= min_experience,
