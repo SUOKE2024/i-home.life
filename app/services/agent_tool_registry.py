@@ -40,12 +40,16 @@ class AgentTool:
         category: str = "general",
         required: list[str] | None = None,
         compliance: dict | None = None,
+        project_scoped: bool = False,
     ):
         self.name = name
         self.description = description
         self.parameters = parameters
         self.handler = handler
         self.category = category
+        # 读取项目私有数据的工具：ToolRegistry.execute 在注入 _project_id 前
+        # 按调用者授权（admin / owner），未通过不执行 handler。
+        self.project_scoped = project_scoped
         # AI 产品治理 · 契约 1：工具合规分级（拟人化互动/卫生健康/金融边界），按 category 派生。
         # 未登记 category → classified=False，由 ToolRegistry.register fail-closed 拒绝注册。
         # 见 docs/AI_PRODUCT_GOVERNANCE.md 与 app/services/ai_service_compliance.py。
@@ -97,8 +101,9 @@ class AgentTool:
 # - 当 ``settings.tool_real_data_enabled and _db is not None`` 时查真实 DB
 # - 查询命中：返回 ``source="db"`` 的真实结果
 # - 查无记录 / 异常 / flag 关闭：回退到原硬编码样例，``source`` 标记为 ``*_fallback``
-# - ``effective_pid = project_id or _project_id``：LLM 提供的 project_id 优先，
-#   否则用对话上下文的 _project_id
+# - 项目维度工具（``project_scoped=True``）只读 ``_project_id``：它由
+#   ``ToolRegistry.execute`` 在授权（admin / owner）通过后注入；LLM 提供的
+#   ``project_id`` 只作为授权目标，不直接到达 handler
 
 # 施工阶段中文映射（DB phase → 中文名）
 _PHASE_CN = {
@@ -126,7 +131,7 @@ async def _tool_get_budget(
     _agent_id: str = "", _model_source: str = "",
 ) -> dict:
     """查询装修预算"""
-    effective_pid = project_id or _project_id
+    effective_pid = _project_id
 
     # v1.1.31 FP-1: 真实 DB 查询
     if settings.tool_real_data_enabled and _db is not None and effective_pid:
@@ -351,7 +356,7 @@ async def _tool_get_progress(
     _agent_id: str = "", _model_source: str = "",
 ) -> dict:
     """查询施工进度"""
-    effective_pid = project_id or _project_id
+    effective_pid = _project_id
 
     # v1.1.31 FP-1: 真实 DB 查询 ConstructionTask 按 phase 聚合
     if settings.tool_real_data_enabled and _db is not None and effective_pid:
@@ -454,7 +459,7 @@ async def _tool_run_qa_inspection(
     _agent_id: str = "", _model_source: str = "",
 ) -> dict:
     """执行质检"""
-    effective_pid = project_id or _project_id
+    effective_pid = _project_id
 
     # v1.1.31 FP-1: 真实 DB 查询 QualityIssue
     if settings.tool_real_data_enabled and _db is not None and effective_pid:
@@ -783,6 +788,7 @@ BUILTIN_TOOLS: list[AgentTool] = [
         required=["area"],
         handler=_tool_get_budget,
         category="budget",
+        project_scoped=True,
     ),
     AgentTool(
         name="get_design_layout",
@@ -798,6 +804,7 @@ BUILTIN_TOOLS: list[AgentTool] = [
         required=["area"],
         handler=_tool_get_design_layout,
         category="design",
+        project_scoped=True,
     ),
     AgentTool(
         name="search_materials",
@@ -826,6 +833,7 @@ BUILTIN_TOOLS: list[AgentTool] = [
         required=[],
         handler=_tool_get_progress,
         category="construction",
+        project_scoped=True,
     ),
     AgentTool(
         name="run_qa_inspection",
@@ -841,6 +849,7 @@ BUILTIN_TOOLS: list[AgentTool] = [
         required=[],
         handler=_tool_run_qa_inspection,
         category="qa",
+        project_scoped=True,
     ),
     # ── LBS 真实 POI 搜索（真实高德数据，amap_api_key 配置后生效）──
     AgentTool(
@@ -1026,6 +1035,54 @@ def _apply_output_security(result: Any) -> Any:
     if settings.mcp_security_hardening_enabled:
         return mcp_security.sanitize_tool_output(result)
     return result
+
+
+_PROJECT_ACCESS_DENIED = {"error": "无权访问该项目", "source": "project_access_denied"}
+
+
+async def _authorize_tool_project(db, project_id: str, user_id: str) -> str | None:
+    """按 ``verify_project_access``（admin / owner）授权调用者读取该项目。
+
+    返回授权通过的 ``Project.id``；无调用者、项目不存在、无权或查询异常均返回 None
+    （fail-closed）。
+    """
+    if not user_id:
+        return None
+    from fastapi import HTTPException
+    from app.models.user import User
+    from app.rbac import verify_project_access
+    try:
+        user = await db.get(User, user_id)
+        if user is None or not user.is_active:
+            return None
+        project = await verify_project_access(project_id=project_id, current_user=user, db=db)
+    except HTTPException:
+        return None
+    except Exception as e:
+        logger.warning("tool_project_authorize_failed: project=%s error=%s", project_id, e)
+        return None
+    return project.id
+
+
+async def _bind_tool_project(
+    tool: AgentTool, arguments: dict, db, session_project_id: str, user_id: str,
+) -> tuple[dict, str, dict | None]:
+    """项目维度工具：授权目标项目并返回 (handler 参数, 授权后的项目 ID, 拒绝结果)。
+
+    目标项目 = LLM 提供的 ``project_id``，否则会话 ``_project_id``；两者都须经调用者
+    授权。handler 参数中移除 ``project_id``，只通过 ``_project_id`` 接收授权后的 ID。
+    """
+    if not tool.project_scoped:
+        return arguments, session_project_id, None
+    handler_args = {k: v for k, v in arguments.items() if k != "project_id"}
+    target = str(arguments.get("project_id") or session_project_id or "")
+    if not target or db is None:
+        return handler_args, "", None
+    bound = await _authorize_tool_project(db, target, user_id)
+    if bound is None:
+        logger.warning("tool_project_access_denied: tool=%s user=%s", tool.name, user_id)
+        return handler_args, "", dict(_PROJECT_ACCESS_DENIED)
+    return handler_args, bound, None
 
 
 class ToolRegistry:
@@ -1268,11 +1325,18 @@ class ToolRegistry:
                 )
             except Exception:
                 logger.debug("tool_audit_log_failed: tool=%s", name)
+        arguments, bound_project_id, denied = await _bind_tool_project(
+            tool, arguments, _db, _project_id, _user_id,
+        )
+        if denied is not None:
+            return denied
+        # 隐式上下文参数只能由 inject 提供（参数校验关闭时也不得由 LLM 传入）
+        arguments = {k: v for k, v in arguments.items() if not str(k).startswith("_")}
         inject: dict = {}
         if _db is not None:
             inject["_db"] = _db
-        if _project_id:
-            inject["_project_id"] = _project_id
+        if bound_project_id:
+            inject["_project_id"] = bound_project_id
         if _user_id:
             inject["_user_id"] = _user_id
         if _agent_id:

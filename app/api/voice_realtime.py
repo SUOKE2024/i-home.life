@@ -160,6 +160,7 @@ async def process_voice_enhanced(
             if settings.agent_function_call_enabled:
                 tool_calls = await _auto_tool_call(
                     intent, text, db=db, project_id=data.project_id or "",
+                    user_id=current_user.id,
                 )
                 if tool_calls:
                     reply = _format_tool_results(intent, tool_calls)
@@ -376,7 +377,7 @@ async def _route_voice_to_agent(  # noqa: C901
 # ── 原有辅助函数（保留用于降级和特殊情况） ──
 
 async def _auto_tool_call(
-    intent: str, text: str, db=None, project_id: str = "",
+    intent: str, text: str, db=None, project_id: str = "", user_id: str = "",
 ) -> list[dict]:
     """根据意图自动选择并执行工具调用
 
@@ -397,7 +398,9 @@ async def _auto_tool_call(
     style = next((v for k, v in style_map.items() if k in text), "")
 
     # v1.1.31 FP-1: 隐式上下文参数（仅 _db 非 None 时注入）
-    _inject = {"_db": db, "_project_id": project_id} if db is not None else {}
+    _inject = (
+        {"_db": db, "_project_id": project_id, "_user_id": user_id} if db is not None else {}
+    )
 
     try:
         if intent == "budget" and area > 0:
