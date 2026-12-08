@@ -311,14 +311,14 @@ async def get_tips(db: AsyncSession, scheme_id: str) -> list[EnergySavingTip]:
     return list(result.scalars().all())
 
 
-async def apply_tip(db: AsyncSession, tip_id: str) -> EnergySavingTip | None:
-    """标记建议为已采纳"""
-    result = await db.execute(
-        select(EnergySavingTip).where(EnergySavingTip.id == tip_id)
-    )
-    tip = result.scalar_one_or_none()
-    if not tip:
-        return None
+async def get_tip_by_id(db: AsyncSession, tip_id: str) -> EnergySavingTip | None:
+    """按 ID 获取节能建议"""
+    result = await db.execute(select(EnergySavingTip).where(EnergySavingTip.id == tip_id))
+    return result.scalar_one_or_none()
+
+
+async def apply_tip(db: AsyncSession, tip: EnergySavingTip) -> EnergySavingTip:
+    """标记建议为已采纳（调用方须先完成归属校验，并传入校验过的同一实例）"""
     tip.status = "applied"
     await db.commit()
     await db.refresh(tip)
@@ -334,15 +334,10 @@ async def create_tip(db: AsyncSession, data: dict) -> EnergySavingTip:
     return tip
 
 
-async def delete_tip(db: AsyncSession, tip_id: str) -> bool:
-    """删除节能建议"""
-    result = await db.execute(select(EnergySavingTip).where(EnergySavingTip.id == tip_id))
-    tip = result.scalar_one_or_none()
-    if not tip:
-        return False
+async def delete_tip(db: AsyncSession, tip: EnergySavingTip) -> None:
+    """删除节能建议（调用方须先完成归属校验，并传入校验过的同一实例）"""
     await db.delete(tip)
     await db.commit()
-    return True
 
 
 async def _tip_to_dict(db: AsyncSession, tip: EnergySavingTip) -> dict:
