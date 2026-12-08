@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
+from app.models.appliance import Appliance, ApplianceCategory
 from app.models.user import User
 from app.schemas.appliance import (
     ApplianceCategoryCreate,
@@ -23,10 +24,19 @@ from app.schemas.appliance import (
     RoomApplianceRecommendResult,
 )
 from app.auth import get_current_user
-from app.rbac import verify_project_access
+from app.rbac import RoleChecker, verify_project_access
 from app.services import appliance_service as svc
 
 router = APIRouter(prefix="/appliances", tags=["电器模块"])
+
+# 全局目录对所有登录用户可见，写入仅限平台管理员与供应商
+require_catalog_writer = RoleChecker(["admin", "supplier"])
+
+
+def _ensure_catalog_owner(row: ApplianceCategory | Appliance, current_user: User) -> None:
+    """供应商可自注册，只能改/删自己创建的条目；created_by 为空的历史行仅 admin 可改"""
+    if current_user.role != "admin" and row.created_by != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="仅可修改自己创建的电器目录条目")
 
 
 # ════════════════════════════════════════════════════════════════
@@ -37,11 +47,11 @@ router = APIRouter(prefix="/appliances", tags=["电器模块"])
 @router.post("/categories", response_model=ApplianceCategoryResponse, status_code=status.HTTP_201_CREATED)
 async def create_category(
     data: ApplianceCategoryCreate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_catalog_writer),
     db: AsyncSession = Depends(get_db),
 ):
     """创建电器品类"""
-    cat = await svc.create_category(db, data.model_dump())
+    cat = await svc.create_category(db, data.model_dump(), created_by=current_user.id)
     return ApplianceCategoryResponse.model_validate(cat)
 
 
@@ -72,26 +82,35 @@ async def get_category(
 async def update_category(
     cat_id: str,
     data: ApplianceCategoryUpdate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_catalog_writer),
     db: AsyncSession = Depends(get_db),
 ):
     """更新电器品类"""
-    cat = await svc.update_category(db, cat_id, data.model_dump(exclude_unset=True))
+    cat = await svc.get_category(db, cat_id)
     if not cat:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="电器品类不存在")
+    _ensure_catalog_owner(cat, current_user)
+    cat = await svc.update_category(db, cat, data.model_dump(exclude_unset=True))
     return ApplianceCategoryResponse.model_validate(cat)
 
 
 @router.delete("/categories/{cat_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_category(
     cat_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_catalog_writer),
     db: AsyncSession = Depends(get_db),
 ):
     """删除电器品类"""
-    deleted = await svc.delete_category(db, cat_id)
-    if not deleted:
+    cat = await svc.get_category(db, cat_id)
+    if not cat:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="电器品类不存在")
+    _ensure_catalog_owner(cat, current_user)
+    if current_user.role != "admin":
+        # 删除品类会级联删除已加载的电器；只校验并删除这里加载的集合
+        await db.refresh(cat, attribute_names=["appliances"])
+        for item in cat.appliances:
+            _ensure_catalog_owner(item, current_user)
+    await svc.delete_category(db, cat)
 
 
 # ════════════════════════════════════════════════════════════════
@@ -102,11 +121,11 @@ async def delete_category(
 @router.post("", response_model=ApplianceResponse, status_code=status.HTTP_201_CREATED)
 async def create_appliance(
     data: ApplianceCreate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_catalog_writer),
     db: AsyncSession = Depends(get_db),
 ):
     """创建电器实例"""
-    appliance = await svc.create_appliance(db, data.model_dump())
+    appliance = await svc.create_appliance(db, data.model_dump(), created_by=current_user.id)
     return ApplianceResponse.model_validate(appliance)
 
 
@@ -157,26 +176,30 @@ async def get_appliance(
 async def update_appliance(
     appliance_id: str,
     data: ApplianceUpdate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_catalog_writer),
     db: AsyncSession = Depends(get_db),
 ):
     """更新电器"""
-    appliance = await svc.update_appliance(db, appliance_id, data.model_dump(exclude_unset=True))
+    appliance = await svc.get_appliance(db, appliance_id)
     if not appliance:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="电器不存在")
+    _ensure_catalog_owner(appliance, current_user)
+    appliance = await svc.update_appliance(db, appliance, data.model_dump(exclude_unset=True))
     return ApplianceResponse.model_validate(appliance)
 
 
 @router.delete("/{appliance_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_appliance(
     appliance_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_catalog_writer),
     db: AsyncSession = Depends(get_db),
 ):
     """删除电器"""
-    deleted = await svc.delete_appliance(db, appliance_id)
-    if not deleted:
+    appliance = await svc.get_appliance(db, appliance_id)
+    if not appliance:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="电器不存在")
+    _ensure_catalog_owner(appliance, current_user)
+    await svc.delete_appliance(db, appliance)
 
 
 # ════════════════════════════════════════════════════════════════

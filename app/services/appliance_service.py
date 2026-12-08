@@ -12,8 +12,8 @@ from app.models.project import Room
 # ════════════════════════════════════════════════════════════════
 
 
-async def create_category(db: AsyncSession, data: dict) -> ApplianceCategory:
-    cat = ApplianceCategory(**data)
+async def create_category(db: AsyncSession, data: dict, created_by: str) -> ApplianceCategory:
+    cat = ApplianceCategory(**{**data, "created_by": created_by})
     db.add(cat)
     await db.commit()
     await db.refresh(cat)
@@ -30,10 +30,7 @@ async def list_categories(db: AsyncSession) -> list[ApplianceCategory]:
     return list(result.scalars().all())
 
 
-async def update_category(db: AsyncSession, cat_id: str, data: dict) -> ApplianceCategory | None:
-    cat = await get_category(db, cat_id)
-    if not cat:
-        return None
+async def update_category(db: AsyncSession, cat: ApplianceCategory, data: dict) -> ApplianceCategory:
     for k, v in data.items():
         if v is not None:
             setattr(cat, k, v)
@@ -42,13 +39,9 @@ async def update_category(db: AsyncSession, cat_id: str, data: dict) -> Applianc
     return cat
 
 
-async def delete_category(db: AsyncSession, cat_id: str) -> bool:
-    cat = await get_category(db, cat_id)
-    if not cat:
-        return False
+async def delete_category(db: AsyncSession, cat: ApplianceCategory) -> None:
     await db.delete(cat)
     await db.commit()
-    return True
 
 
 # ════════════════════════════════════════════════════════════════
@@ -56,8 +49,8 @@ async def delete_category(db: AsyncSession, cat_id: str) -> bool:
 # ════════════════════════════════════════════════════════════════
 
 
-async def create_appliance(db: AsyncSession, data: dict) -> Appliance:
-    appliance = Appliance(**data)
+async def create_appliance(db: AsyncSession, data: dict, created_by: str) -> Appliance:
+    appliance = Appliance(**{**data, "created_by": created_by})
     db.add(appliance)
     await db.commit()
     await db.refresh(appliance)
@@ -69,10 +62,7 @@ async def get_appliance(db: AsyncSession, appliance_id: str) -> Appliance | None
     return result.scalar_one_or_none()
 
 
-async def update_appliance(db: AsyncSession, appliance_id: str, data: dict) -> Appliance | None:
-    item = await get_appliance(db, appliance_id)
-    if not item:
-        return None
+async def update_appliance(db: AsyncSession, item: Appliance, data: dict) -> Appliance:
     for k, v in data.items():
         if v is not None:
             setattr(item, k, v)
@@ -81,13 +71,9 @@ async def update_appliance(db: AsyncSession, appliance_id: str, data: dict) -> A
     return item
 
 
-async def delete_appliance(db: AsyncSession, appliance_id: str) -> bool:
-    item = await get_appliance(db, appliance_id)
-    if not item:
-        return False
+async def delete_appliance(db: AsyncSession, item: Appliance) -> None:
     await db.delete(item)
     await db.commit()
-    return True
 
 
 async def search_appliances(db: AsyncSession, filters: dict) -> list[Appliance]:

@@ -21,7 +21,10 @@
 - POST /api/appliances/cabinet-match
 - GET  /api/appliances/projects/{id}/embedding-plan
 """
+import uuid
+
 import pytest
+import pytest_asyncio
 from httpx import AsyncClient
 
 
@@ -41,6 +44,22 @@ async def _register_user(client: AsyncClient, phone: str) -> dict:
     return {"Authorization": f"Bearer {resp.json()['access_token']}"}
 
 
+@pytest_asyncio.fixture
+async def supplier_headers(client: AsyncClient) -> dict:
+    """全局电器目录写入仅限 admin / supplier"""
+    resp = await client.post(
+        "/api/auth/register",
+        json={
+            "phone": f"138{uuid.uuid4().int % 10**8:08d}",
+            "name": "家电供应商",
+            "password": "test123456",
+            "role": "supplier",
+        },
+    )
+    assert resp.status_code == 201
+    return {"Authorization": f"Bearer {resp.json()['access_token']}"}
+
+
 # ── Auth ──
 
 
@@ -55,7 +74,7 @@ async def test_appliance_requires_auth(client: AsyncClient):
 
 
 @pytest.mark.asyncio
-async def test_create_appliance_category(client: AsyncClient, auth_headers: dict):
+async def test_create_appliance_category(client: AsyncClient, supplier_headers: dict):
     """创建电器品类"""
     resp = await client.post(
         "/api/appliances/categories",
@@ -64,7 +83,7 @@ async def test_create_appliance_category(client: AsyncClient, auth_headers: dict
             "code": "air_conditioner",
             "description": "家用空调品类",
         },
-        headers=auth_headers,
+        headers=supplier_headers,
     )
     assert resp.status_code == 201
     data = resp.json()
@@ -73,72 +92,72 @@ async def test_create_appliance_category(client: AsyncClient, auth_headers: dict
 
 
 @pytest.mark.asyncio
-async def test_list_appliance_categories(client: AsyncClient, auth_headers: dict):
+async def test_list_appliance_categories(client: AsyncClient, supplier_headers: dict):
     """列出电器品类"""
     await client.post(
         "/api/appliances/categories",
         json={"name": "冰箱", "code": "refrigerator", "description": "冰箱品类"},
-        headers=auth_headers,
+        headers=supplier_headers,
     )
 
     resp = await client.get(
         "/api/appliances/categories",
-        headers=auth_headers,
+        headers=supplier_headers,
     )
     assert resp.status_code == 200
     assert isinstance(resp.json(), list)
 
 
 @pytest.mark.asyncio
-async def test_get_appliance_category(client: AsyncClient, auth_headers: dict):
+async def test_get_appliance_category(client: AsyncClient, supplier_headers: dict):
     """获取电器品类详情"""
     create_resp = await client.post(
         "/api/appliances/categories",
         json={"name": "洗衣机", "code": "washing_machine"},
-        headers=auth_headers,
+        headers=supplier_headers,
     )
     cat_id = create_resp.json()["id"]
 
     resp = await client.get(
         f"/api/appliances/categories/{cat_id}",
-        headers=auth_headers,
+        headers=supplier_headers,
     )
     assert resp.status_code == 200
     assert resp.json()["id"] == cat_id
 
 
 @pytest.mark.asyncio
-async def test_update_appliance_category(client: AsyncClient, auth_headers: dict):
+async def test_update_appliance_category(client: AsyncClient, supplier_headers: dict):
     """更新电器品类"""
     create_resp = await client.post(
         "/api/appliances/categories",
         json={"name": "电视", "code": "tv"},
-        headers=auth_headers,
+        headers=supplier_headers,
     )
     cat_id = create_resp.json()["id"]
 
     resp = await client.put(
         f"/api/appliances/categories/{cat_id}",
         json={"name": "电视机", "description": "更新后的电视品类"},
-        headers=auth_headers,
+        headers=supplier_headers,
     )
     assert resp.status_code == 200
     assert resp.json()["name"] == "电视机"
 
 
 @pytest.mark.asyncio
-async def test_delete_appliance_category(client: AsyncClient, auth_headers: dict):
+async def test_delete_appliance_category(client: AsyncClient, supplier_headers: dict):
     """删除电器品类"""
     create_resp = await client.post(
         "/api/appliances/categories",
         json={"name": "热水器", "code": "water_heater"},
-        headers=auth_headers,
+        headers=supplier_headers,
     )
     cat_id = create_resp.json()["id"]
 
     del_resp = await client.delete(
         f"/api/appliances/categories/{cat_id}",
-        headers=auth_headers,
+        headers=supplier_headers,
     )
     assert del_resp.status_code == 204
 
@@ -147,12 +166,12 @@ async def test_delete_appliance_category(client: AsyncClient, auth_headers: dict
 
 
 @pytest.mark.asyncio
-async def test_create_appliance(client: AsyncClient, auth_headers: dict):
+async def test_create_appliance(client: AsyncClient, supplier_headers: dict):
     """创建电器实例"""
     cat_resp = await client.post(
         "/api/appliances/categories",
         json={"name": "空调", "code": "air_conditioner"},
-        headers=auth_headers,
+        headers=supplier_headers,
     )
     cat_id = cat_resp.json()["id"]
 
@@ -168,7 +187,7 @@ async def test_create_appliance(client: AsyncClient, auth_headers: dict):
             "energy_label": "一级",
             "price": 3299.0,
         },
-        headers=auth_headers,
+        headers=supplier_headers,
     )
     assert resp.status_code == 201
     data = resp.json()
@@ -177,12 +196,12 @@ async def test_create_appliance(client: AsyncClient, auth_headers: dict):
 
 
 @pytest.mark.asyncio
-async def test_search_appliances(client: AsyncClient, auth_headers: dict):
+async def test_search_appliances(client: AsyncClient, supplier_headers: dict):
     """搜索电器"""
     cat_resp = await client.post(
         "/api/appliances/categories",
         json={"name": "冰箱", "code": "refrigerator"},
-        headers=auth_headers,
+        headers=supplier_headers,
     )
     cat_id = cat_resp.json()["id"]
 
@@ -195,24 +214,24 @@ async def test_search_appliances(client: AsyncClient, auth_headers: dict):
             "subcategory": "refrigerator",
             "price": 4500.0,
         },
-        headers=auth_headers,
+        headers=supplier_headers,
     )
 
     resp = await client.get(
         "/api/appliances/search",
-        headers=auth_headers,
+        headers=supplier_headers,
     )
     assert resp.status_code == 200
     assert isinstance(resp.json(), list)
 
 
 @pytest.mark.asyncio
-async def test_get_appliance_detail(client: AsyncClient, auth_headers: dict):
+async def test_get_appliance_detail(client: AsyncClient, supplier_headers: dict):
     """获取电器详情"""
     cat_resp = await client.post(
         "/api/appliances/categories",
         json={"name": "洗碗机", "code": "dishwasher"},
-        headers=auth_headers,
+        headers=supplier_headers,
     )
     cat_id = cat_resp.json()["id"]
 
@@ -225,25 +244,25 @@ async def test_get_appliance_detail(client: AsyncClient, auth_headers: dict):
             "subcategory": "dishwasher",
             "price": 5299.0,
         },
-        headers=auth_headers,
+        headers=supplier_headers,
     )
     app_id = create_resp.json()["id"]
 
     resp = await client.get(
         f"/api/appliances/{app_id}",
-        headers=auth_headers,
+        headers=supplier_headers,
     )
     assert resp.status_code == 200
     assert resp.json()["id"] == app_id
 
 
 @pytest.mark.asyncio
-async def test_delete_appliance(client: AsyncClient, auth_headers: dict):
+async def test_delete_appliance(client: AsyncClient, supplier_headers: dict):
     """删除电器"""
     cat_resp = await client.post(
         "/api/appliances/categories",
         json={"name": "微波炉", "code": "microwave"},
-        headers=auth_headers,
+        headers=supplier_headers,
     )
     cat_id = cat_resp.json()["id"]
 
@@ -256,13 +275,13 @@ async def test_delete_appliance(client: AsyncClient, auth_headers: dict):
             "subcategory": "microwave",
             "price": 599.0,
         },
-        headers=auth_headers,
+        headers=supplier_headers,
     )
     app_id = create_resp.json()["id"]
 
     del_resp = await client.delete(
         f"/api/appliances/{app_id}",
-        headers=auth_headers,
+        headers=supplier_headers,
     )
     assert del_resp.status_code == 204
 
@@ -409,12 +428,12 @@ async def test_appliance_get_load_calcs(client: AsyncClient, auth_headers: dict)
 
 
 @pytest.mark.asyncio
-async def test_appliance_cabinet_match(client: AsyncClient, auth_headers: dict):
+async def test_appliance_cabinet_match(client: AsyncClient, supplier_headers: dict):
     """嵌入式电器与柜体尺寸匹配"""
     cat_resp = await client.post(
         "/api/appliances/categories",
         json={"name": "洗碗机", "code": "dishwasher"},
-        headers=auth_headers,
+        headers=supplier_headers,
     )
     cat_id = cat_resp.json()["id"]
 
@@ -428,7 +447,7 @@ async def test_appliance_cabinet_match(client: AsyncClient, auth_headers: dict):
             "dimensions": {"width": 600, "height": 820, "depth": 550},
             "price": 5299.0,
         },
-        headers=auth_headers,
+        headers=supplier_headers,
     )
     app_id = app_resp.json()["id"]
 
@@ -440,7 +459,7 @@ async def test_appliance_cabinet_match(client: AsyncClient, auth_headers: dict):
             "cabinet_depth": 580.0,
             "cabinet_height": 850.0,
         },
-        headers=auth_headers,
+        headers=supplier_headers,
     )
     assert resp.status_code == 200
     data = resp.json()
