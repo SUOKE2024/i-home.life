@@ -237,7 +237,9 @@ async def mcp_jsonrpc(
         await _check_project_access_for_args(arguments, current_user, db)
 
     # 分发方法
-    result, error = await mcp_server.dispatch_method(method, params, db=db)
+    result, error = await mcp_server.dispatch_method(
+        method, params, db=db, user_id=str(current_user.id),
+    )
     response = mcp_server.to_mcp_response(req.id, result=result, error=error)
 
     # MCP 2026-07-28 SEP-414: W3C Trace Context 嵌入响应 _meta
@@ -386,7 +388,7 @@ async def mcp_call_tool(
     v1.3.0 deprecated：推荐用 POST /api/mcp with tools/call。
     """
     await _check_project_access_for_args(req.arguments, current_user, db)
-    result = await mcp_server.call_tool(req.name, req.arguments)
+    result = await mcp_server.call_tool(req.name, req.arguments, user_id=str(current_user.id))
     return result
 
 
@@ -401,13 +403,14 @@ async def mcp_sse_call(
     以 Server-Sent Events 流式返回工具调用结果。
     """
     await _check_project_access_for_args(req.arguments, current_user, db)
+    user_id = str(current_user.id)
 
     async def event_stream():
         endpoint_data = json.dumps({"endpoint": "/api/mcp/sse"}, ensure_ascii=False)
         yield f"event: endpoint\ndata: {endpoint_data}\n\n"
 
         try:
-            result = await mcp_server.call_tool(req.name, req.arguments)
+            result = await mcp_server.call_tool(req.name, req.arguments, user_id=user_id)
             response = mcp_server.to_mcp_response(req.id, result=result)
             yield f"event: message\ndata: {json.dumps(response, ensure_ascii=False)}\n\n"
         except Exception as e:

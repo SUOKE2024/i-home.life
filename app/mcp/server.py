@@ -249,7 +249,7 @@ class MCPServer:
 
     # ── 工具调用 ──
 
-    async def call_tool(self, name: str, arguments: dict) -> dict:
+    async def call_tool(self, name: str, arguments: dict, user_id: str = "") -> dict:
         """调用工具并返回 MCP 协议格式的结果
 
         返回结构：
@@ -257,6 +257,9 @@ class MCPServer:
         - 失败 : {content: [{type:"text", text:"<err_msg>"}], isError: True,  tool: name}
 
         注意：工具执行失败属于业务错误，不应抛 HTTP 异常，而是通过 isError=True 上报。
+
+        ``user_id`` 必须是已认证调用方的 id：经 ``ToolRegistry.execute`` 注入为
+        ``_user_id``，客户端 arguments 中的下划线前缀键由 registry 丢弃，不可覆盖。
         """
         tool = self._registry.get(name)
         if tool is None:
@@ -268,7 +271,7 @@ class MCPServer:
             }
 
         try:
-            result = await tool.execute(**arguments)
+            result = await self._registry.execute(name, arguments or {}, _user_id=user_id)
             text = json.dumps(result, ensure_ascii=False, default=str)
             return {
                 "content": [{"type": "text", "text": text}],
@@ -330,6 +333,7 @@ class MCPServer:
 
     async def dispatch_method(
         self, method: str, params: dict | None = None, db: Any = None,
+        user_id: str = "",
     ) -> tuple[dict | None, dict | None]:
         """分发 JSON-RPC 方法（server/discover / tools/list / tools/call 等）
 
@@ -337,6 +341,7 @@ class MCPServer:
             method: JSON-RPC 方法名
             params: 方法参数
             db: 可选数据库会话（透传给需要持久化的扩展，如 enterprise/audit）
+            user_id: 已认证调用方 id（tools/call 时绑定为工具的 _user_id）
 
         Returns:
             (result, error) —— 成功时 result 非 None，失败时 error 非 None
@@ -354,7 +359,7 @@ class MCPServer:
             arguments = params.get("arguments", {})
             if not name:
                 return None, self.make_error(-32602, "缺少参数: name")
-            result = await self.call_tool(name, arguments)
+            result = await self.call_tool(name, arguments, user_id=user_id)
             return result, None
 
         if method == "resources/list":

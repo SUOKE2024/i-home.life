@@ -1221,6 +1221,9 @@ class ToolRegistry:
         tool = self.get(name)
         if not tool:
             return {"error": f"工具不存在: {name}"}
+        # 下划线前缀参数是服务端注入的隐式上下文（_user_id 等），调用方（LLM / MCP 客户端）
+        # 传入的同名键一律丢弃，防止冒充他人身份或项目上下文。
+        arguments = {k: v for k, v in (arguments or {}).items() if not str(k).startswith("_")}
         logger.info(f"tool_execute: {name}, args={arguments}")
 
         # v1.13.0（2026 前沿对齐：typed schema 执行前校验）：
@@ -1281,7 +1284,7 @@ class ToolRegistry:
             inject["_model_source"] = _model_source
         # v1.8.x MCP 安全硬化：执行前 SSRF 参数拦截 + 执行后敏感输出清洗
         # （flag 关闭时保持原执行路径，零回归）
-        result = await tool.execute(**_apply_argument_security(name, arguments), **inject)
+        result = await tool.execute(**{**_apply_argument_security(name, arguments), **inject})
         return _apply_output_security(result)
 
     @property
