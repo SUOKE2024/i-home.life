@@ -465,6 +465,11 @@ class Settings(BaseSettings):
     otel_exporter_otlp_endpoint: str = ""        # OTLP/HTTP 端点，空则用 console exporter（仅本地调试）
     otel_service_name: str = "i-home-life"        # 服务标识（resource service.name）
 
+    # ── Prometheus /metrics 抓取凭据 ──
+    # 抓取方须带 `Authorization: Bearer <METRICS_SCRAPE_TOKEN>`；与用户 PASETO 令牌无关。
+    # 未配置或短于 32 字符时 /metrics 返回 404（不对外提供）。
+    metrics_scrape_token: str = ""
+
     # ════════════════════════════════════════════════════════════════
     # v1.10.x 全链路诊断系统（diagnostics）— MELT+P 可观测性落地
     # ════════════════════════════════════════════════════════════════
