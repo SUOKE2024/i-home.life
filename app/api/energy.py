@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.models.user import User
+from app.models.energy_monitor import EnergySavingTip
 from app.models.smart_home import SmartHomeScheme
 from app.auth import get_current_user
 from app.config import get_settings
@@ -158,6 +159,20 @@ async def get_tips(
     return [EnergySavingTipResponse.model_validate(t) for t in tips]
 
 
+async def _load_authorized_tip(tip_id: str, current_user: User, db: AsyncSession) -> EnergySavingTip:
+    """加载建议并经其 scheme 做项目归属校验；写操作只能作用于此处返回的实例。"""
+    tip = await svc.get_tip_by_id(db, tip_id)
+    if not tip:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="建议不存在")
+    from sqlalchemy import select as sql_select
+    scheme_result = await db.execute(sql_select(SmartHomeScheme).where(SmartHomeScheme.id == tip.scheme_id))
+    scheme = scheme_result.scalar_one_or_none()
+    if not scheme:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="方案不存在")
+    await verify_project_access(project_id=scheme.project_id, current_user=current_user, db=db)
+    return tip
+
+
 @router.patch("/tips/{tip_id}/apply", response_model=EnergySavingTipResponse)
 async def apply_tip(
     tip_id: str,
@@ -165,17 +180,8 @@ async def apply_tip(
     db: AsyncSession = Depends(get_db),
 ):
     _check_feature_flag()
-    tip = await svc.apply_tip(db, tip_id)
-    if not tip:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="建议不存在")
-
-    # 通过 tip 关联的 scheme 做归属校验
-    from sqlalchemy import select as sql_select
-    scheme_result = await db.execute(sql_select(SmartHomeScheme).where(SmartHomeScheme.id == tip.scheme_id))
-    scheme = scheme_result.scalar_one_or_none()
-    if scheme:
-        await verify_project_access(project_id=scheme.project_id, current_user=current_user, db=db)
-
+    tip = await _load_authorized_tip(tip_id, current_user, db)
+    tip = await svc.apply_tip(db, tip)
     return EnergySavingTipResponse.model_validate(tip)
 
 
@@ -206,16 +212,5 @@ async def delete_tip(
 ):
     """删除节能建议"""
     _check_feature_flag()
-    from sqlalchemy import select as sql_select
-    from app.models.energy_monitor import EnergySavingTip
-    tip_result = await db.execute(sql_select(EnergySavingTip).where(EnergySavingTip.id == tip_id))
-    tip = tip_result.scalar_one_or_none()
-    if not tip:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="建议不存在")
-    scheme_result = await db.execute(sql_select(SmartHomeScheme).where(SmartHomeScheme.id == tip.scheme_id))
-    scheme = scheme_result.scalar_one_or_none()
-    if scheme:
-        await verify_project_access(project_id=scheme.project_id, current_user=current_user, db=db)
-    deleted = await svc.delete_tip(db, tip_id)
-    if not deleted:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="建议不存在")
+    tip = await _load_authorized_tip(tip_id, current_user, db)
+    await svc.delete_tip(db, tip)
