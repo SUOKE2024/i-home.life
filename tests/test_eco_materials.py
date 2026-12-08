@@ -9,6 +9,8 @@
 - GET  /api/eco-materials/materials/{material_id}/alternatives  (环保同级/更优替代)
 - F44 AI 选材强制提示环保等级：BOM 生成 / AI 推荐链路 eco_grade + eco_notice
 """
+import uuid
+
 import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,12 +23,19 @@ from app.services.material_service import generate_bom_for_project, recommend_ma
 
 
 async def _auth_headers(client: AsyncClient, phone: str = "13930050001") -> dict:
-    resp = await client.post(
-        "/api/auth/register",
-        json={"phone": phone, "name": "环保标签测试用户", "password": "test123456"},
-    )
-    assert resp.status_code == 201
-    return {"Authorization": f"Bearer {resp.json()['access_token']}"}
+    """环保标签与一板一码写入仅管理员可用；注册接口不能自注册 admin，经 DB 创建并签发 token。"""
+    from app.auth.paseto_handler import create_token
+    from app.database import async_session
+    from app.models.user import User
+
+    user_id = str(uuid.uuid4())
+    async with async_session() as db:
+        db.add(User(
+            id=user_id, phone=phone, name="环保标签测试管理员",
+            role="admin", hashed_password="x",
+        ))
+        await db.commit()
+    return {"Authorization": f"Bearer {create_token(user_id, 'admin')}"}
 
 
 async def _create_category_and_material(

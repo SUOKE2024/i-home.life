@@ -9,6 +9,7 @@ from app.config import get_settings
 from app.database import get_db
 from app.models.eco_material import MaterialEcoCert
 from app.models.user import User
+from app.rbac import allow_admin
 from app.services import eco_material_service
 
 router = APIRouter(prefix="/eco-materials", tags=["环保材料标签"])
@@ -64,12 +65,13 @@ def _cert_dict(cert: MaterialEcoCert) -> dict:
     "/certs",
     status_code=status.HTTP_201_CREATED,
     summary="分配环保认证标签",
-    description="为材料分配 ENF/E0/E1 环保等级与认证，已存在则更新（返回 200）。",
+    description="为材料分配 ENF/E0/E1 环保等级与认证，已存在则更新（返回 200）。"
+    "仅管理员可写：合规报告以该记录为受信任依据，材料目录为共享数据且无归属方。",
 )
 async def assign_cert(
     data: EcoCertCreate,
     response: Response,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(allow_admin),
     db: AsyncSession = Depends(get_db),
 ):
     """为材料分配环保认证标签（ENF/E0/E1）"""
@@ -172,11 +174,11 @@ async def recommend_alternatives(
     "/boards",
     status_code=status.HTTP_201_CREATED,
     summary="创建一板一码溯源记录",
-    description="为板材创建产地/批次/物流/环保等级全链路溯源记录（一板一码）。",
+    description="为板材创建产地/批次/物流/环保等级全链路溯源记录（一板一码）。仅管理员可写。",
 )
 async def create_board(
     data: BoardTraceCreate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(allow_admin),
     db: AsyncSession = Depends(get_db),
 ):
     """创建一板一码溯源记录（F50）"""
