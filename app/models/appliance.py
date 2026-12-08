@@ -19,6 +19,8 @@ class ApplianceCategory(Base):
     code: Mapped[str] = mapped_column(String(50), nullable=False, unique=True)
     # code: major_appliance / kitchen_appliance / home_appliance
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 创建者 user_id；供应商只能改/删自己创建的条目，为空（历史行）仅 admin 可改
+    created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
@@ -61,6 +63,8 @@ class Appliance(Base):
     # 标签: ["节能", "静音", "智能"]
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
     # status: active / discontinued
+    # 创建者 user_id；供应商只能改/删自己创建的条目，为空（历史行）仅 admin 可改
+    created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
