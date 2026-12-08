@@ -1,4 +1,5 @@
 import asyncio
+import hmac
 import os
 import re
 import time
@@ -1069,9 +1070,27 @@ async def health_check_detail():
     )
 
 
+_METRICS_SCRAPE_TOKEN_MIN_LEN = 32
+
+
 @app.get("/metrics")
-async def metrics():
-    """Prometheus 指标端点。"""
+async def metrics(request: Request):
+    """Prometheus 指标端点 — 仅凭独立抓取凭据 METRICS_SCRAPE_TOKEN 访问。
+
+    用户登录令牌、来源 IP、X-Forwarded-For 均不构成授权；未配置凭据时不对外提供。
+    """
+    expected = get_settings().metrics_scrape_token
+    if len(expected) < _METRICS_SCRAPE_TOKEN_MIN_LEN:
+        return JSONResponse(status_code=404, content={"detail": "Not Found"})
+    scheme, _, supplied = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not hmac.compare_digest(
+        supplied.strip().encode("utf-8"), expected.encode("utf-8")
+    ):
+        return JSONResponse(
+            status_code=401,
+            content={"detail": "Metrics scrape credential required"},
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     return metrics_response()
 
 

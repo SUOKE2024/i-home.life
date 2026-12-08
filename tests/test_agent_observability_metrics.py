@@ -7,6 +7,7 @@
 import pytest
 from httpx import AsyncClient
 
+from app.config import get_settings
 from app.metrics import (
     agent_orchestration_total,
     agent_orchestration_duration_seconds,
@@ -14,6 +15,14 @@ from app.metrics import (
     agent_trace_persisted_total,
 )
 from tests.test_agent_orchestration import _register
+
+_SCRAPE_TOKEN = "placeholder-metrics-scrape-token-0123456789"
+_SCRAPE_HEADERS = {"Authorization": f"Bearer {_SCRAPE_TOKEN}"}
+
+
+@pytest.fixture(autouse=True)
+def _metrics_scrape_token(monkeypatch):
+    monkeypatch.setattr(get_settings(), "metrics_scrape_token", _SCRAPE_TOKEN)
 
 
 @pytest.mark.asyncio
@@ -24,7 +33,7 @@ async def test_metrics_exposes_orchestration_indicators(client: AsyncClient):
     agent_orchestration_task_total.labels(agent="designer", status="success").inc()
     agent_trace_persisted_total.labels(agent="designer", status="success").inc()
 
-    resp = await client.get("/metrics")
+    resp = await client.get("/metrics", headers=_SCRAPE_HEADERS)
     assert resp.status_code == 200
     text = resp.text
     for name in (
@@ -48,10 +57,34 @@ async def test_orchestrate_flow_updates_metrics(client: AsyncClient):
     )
     assert resp.status_code == 200
 
-    resp = await client.get("/metrics")
+    resp = await client.get("/metrics", headers=_SCRAPE_HEADERS)
     assert resp.status_code == 200
     text = resp.text
     assert 'agent_orchestration_total{engine="orchestration_pipeline"' in text
     assert "agent_orchestration_duration_seconds" in text
     # 子任务指标：本次至少有一个子任务执行并计数
     assert 'agent_orchestration_task_total{' in text
+
+
+@pytest.mark.asyncio
+async def test_metrics_rejects_missing_or_wrong_scrape_credential(client: AsyncClient):
+    """无凭据 / 错误凭据 / 用户登录令牌均 401，且不带出指标文档。"""
+    user_token = await _register(client)
+    for headers in (
+        {},
+        {"Authorization": "Bearer wrong-placeholder-token"},
+        {"Authorization": f"Basic {_SCRAPE_TOKEN}"},
+        {"Authorization": f"Bearer {user_token}"},
+    ):
+        resp = await client.get("/metrics", headers=headers)
+        assert resp.status_code == 401
+        assert "process_" not in resp.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("configured", ["", "too-short-placeholder"])
+async def test_metrics_disabled_without_strong_scrape_token(client: AsyncClient, monkeypatch, configured):
+    """未配置或过短的抓取凭据时 /metrics 不对外提供（404），即使请求方携带同值。"""
+    monkeypatch.setattr(get_settings(), "metrics_scrape_token", configured)
+    resp = await client.get("/metrics", headers={"Authorization": f"Bearer {configured}"})
+    assert resp.status_code == 404
