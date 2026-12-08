@@ -28,8 +28,7 @@ class FurnitureCatalogItemCreate(BaseModel):
     model_3d_url: str | None = None
     ar_preview_supported: bool = False
     stock_count: int = 0
-    rating: float = 0.0
-    sales_count: int = 0
+    # rating / sales_count 由订单与评价派生，不接受客户端写入（推荐排序依赖 rating）
     tags: list[str] | None = None
     specs: dict[str, Any] | None = None
     status: str = "active"
@@ -52,8 +51,6 @@ class FurnitureCatalogItemUpdate(BaseModel):
     model_3d_url: str | None = None
     ar_preview_supported: bool | None = None
     stock_count: int | None = None
-    rating: float | None = None
-    sales_count: int | None = None
     tags: list[str] | None = None
     specs: dict[str, Any] | None = None
     status: str | None = None

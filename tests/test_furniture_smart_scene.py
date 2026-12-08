@@ -45,8 +45,14 @@ def _ensure_routers_registered() -> None:
 _ensure_routers_registered()
 
 
+import uuid  # noqa: E402
+
 import pytest  # noqa: E402
 from httpx import AsyncClient  # noqa: E402
+
+from app.auth.paseto_handler import create_token  # noqa: E402
+from app.database import async_session  # noqa: E402
+from app.models.user import User  # noqa: E402
 
 
 async def _register_and_login(client: AsyncClient, phone: str, name: str) -> str:
@@ -55,6 +61,21 @@ async def _register_and_login(client: AsyncClient, phone: str, name: str) -> str
         json={"phone": phone, "name": name, "password": "test123456"},
     )
     return resp.json()["access_token"]
+
+
+async def _catalog_admin_token() -> str:
+    """家具库写入仅限管理员/已认证供应商；注册端点不产出 admin，直接建用户签发令牌"""
+    user_id = str(uuid.uuid4())
+    async with async_session() as db:
+        db.add(User(
+            id=user_id,
+            phone=f"138{uuid.uuid4().hex[:8]}",
+            name="家具库管理员",
+            role="admin",
+            hashed_password="x",
+        ))
+        await db.commit()
+    return create_token(user_id, "admin")
 
 
 async def _create_project(client: AsyncClient, token: str, name: str = "测试项目") -> str:
@@ -73,7 +94,7 @@ async def _create_project(client: AsyncClient, token: str, name: str = "测试�
 
 @pytest.mark.asyncio
 async def test_furniture_catalog_crud(client: AsyncClient):
-    token = await _register_and_login(client, "13900300001", "家具库CRUD")
+    token = await _catalog_admin_token()
     # 创建
     resp = await client.post(
         "/api/furniture-catalog",
@@ -135,7 +156,7 @@ async def test_furniture_catalog_crud(client: AsyncClient):
 
 @pytest.mark.asyncio
 async def test_furniture_catalog_search(client: AsyncClient):
-    token = await _register_and_login(client, "13900300002", "家具库筛选")
+    token = await _catalog_admin_token()
     # 批量创建不同品类的家具
     items = [
         {
@@ -199,7 +220,7 @@ async def test_furniture_catalog_search(client: AsyncClient):
 
 @pytest.mark.asyncio
 async def test_furniture_catalog_recommend(client: AsyncClient):
-    token = await _register_and_login(client, "13900300003", "家具推荐")
+    token = await _catalog_admin_token()
     # 创建匹配的家具
     await client.post(
         "/api/furniture-catalog",
@@ -248,7 +269,7 @@ async def test_furniture_catalog_recommend(client: AsyncClient):
 
 @pytest.mark.asyncio
 async def test_furniture_catalog_ar_placement(client: AsyncClient):
-    token = await _register_and_login(client, "13900300004", "AR摆放")
+    token = await _catalog_admin_token()
     create = await client.post(
         "/api/furniture-catalog",
         json={
@@ -293,7 +314,7 @@ async def test_furniture_catalog_ar_placement(client: AsyncClient):
 
 @pytest.mark.asyncio
 async def test_furniture_catalog_similar(client: AsyncClient):
-    token = await _register_and_login(client, "13900300005", "相似推荐")
+    token = await _catalog_admin_token()
     # 创建同品类同风格的家具
     await client.post(
         "/api/furniture-catalog",

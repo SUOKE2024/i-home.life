@@ -7,8 +7,29 @@
 - PUT  /api/furniture-catalog/{id}
 - DELETE /api/furniture-catalog/{id}
 """
+import uuid
+
 import pytest
 from httpx import AsyncClient
+
+from app.auth.paseto_handler import create_token
+from app.database import async_session
+from app.models.user import User
+
+
+async def _admin_headers() -> dict:
+    """家具库写入仅限管理员/已认证供应商；注册端点不产出 admin，直接建用户签发令牌"""
+    user_id = str(uuid.uuid4())
+    async with async_session() as db:
+        db.add(User(
+            id=user_id,
+            phone=f"138{uuid.uuid4().hex[:8]}",
+            name="家具库管理员",
+            role="admin",
+            hashed_password="x",
+        ))
+        await db.commit()
+    return {"Authorization": f"Bearer {create_token(user_id, 'admin')}"}
 
 
 @pytest.mark.asyncio
@@ -34,8 +55,9 @@ async def test_list_catalog_by_category(auth_headers: dict, client: AsyncClient)
 
 
 @pytest.mark.asyncio
-async def test_create_catalog_item(auth_headers: dict, client: AsyncClient):
+async def test_create_catalog_item(client: AsyncClient):
     """创建家具品类条目"""
+    auth_headers = await _admin_headers()
     resp = await client.post(
         "/api/furniture-catalog",
         json={
@@ -60,8 +82,9 @@ async def test_get_catalog_item_not_found(auth_headers: dict, client: AsyncClien
 
 
 @pytest.mark.asyncio
-async def test_update_catalog_item(auth_headers: dict, client: AsyncClient):
+async def test_update_catalog_item(client: AsyncClient):
     """更新家具品类"""
+    auth_headers = await _admin_headers()
     create_resp = await client.post(
         "/api/furniture-catalog",
         json={

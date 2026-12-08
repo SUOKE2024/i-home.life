@@ -4,10 +4,12 @@ import hashlib
 import json
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.database import get_db
+from app.models.procurement import Supplier
 from app.models.user import User
 from app.auth import get_current_user
 from app.schemas.furniture_catalog import (
@@ -21,6 +23,33 @@ from app.services import furniture_catalog_service as svc
 from app.services.cache_service import cache
 
 router = APIRouter(prefix="/furniture-catalog", tags=["家具品类库"])
+
+
+async def require_catalog_writer(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> User:
+    """共享家具库无归属列，写入仅限管理员或平台已认证（Supplier.is_verified）的供应商。
+
+    supplier 角色可自注册、User.is_verified 是实名标记，二者都不是平台授予的供应商资质。
+    """
+    if current_user.role == "admin":
+        return current_user
+    if current_user.role == "supplier" and current_user.phone:
+        result = await db.execute(
+            select(Supplier.id).where(
+                Supplier.phone == current_user.phone,
+                Supplier.is_verified.is_(True),
+                Supplier.is_active.is_(True),
+                Supplier.deleted_at.is_(None),
+            ).limit(1)
+        )
+        if result.scalar_one_or_none() is not None:
+            return current_user
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="仅管理员或平台已认证供应商可维护家具品类库",
+    )
 
 
 @router.get("", response_model=list[FurnitureCatalogItemResponse])
@@ -73,7 +102,7 @@ async def list_furniture(
 @router.post("", response_model=FurnitureCatalogItemResponse, status_code=status.HTTP_201_CREATED)
 async def create_furniture(
     data: FurnitureCatalogItemCreate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_catalog_writer),
     db: AsyncSession = Depends(get_db),
 ):
     item = await svc.create_item(db, data.model_dump())
@@ -112,7 +141,7 @@ async def get_furniture(
 async def update_furniture(
     item_id: str,
     data: FurnitureCatalogItemUpdate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_catalog_writer),
     db: AsyncSession = Depends(get_db),
 ):
     item = await svc.update_item(db, item_id, data.model_dump(exclude_unset=True))
@@ -125,7 +154,7 @@ async def update_furniture(
 @router.delete("/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_furniture(
     item_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_catalog_writer),
     db: AsyncSession = Depends(get_db),
 ):
     deleted = await svc.delete_item(db, item_id)
