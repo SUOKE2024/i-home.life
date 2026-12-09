@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models.kitchen_bath_mep import KitchenBathMEPPlan, MEPPoint
+from app.schemas.kitchen_bath_mep import KitchenBathMEPPlanUpdate
 
 
 # ── 给排水点位规划 ──
@@ -300,12 +301,15 @@ async def list_plans(db: AsyncSession, project_id: str) -> list[KitchenBathMEPPl
     return list(result.scalars().all())
 
 
-async def update_plan(db: AsyncSession, plan_id: str, data: dict) -> KitchenBathMEPPlan | None:
-    plan = await get_plan(db, plan_id)
-    if not plan:
-        return None
-    for key, value in data.items():
-        if hasattr(plan, key) and value is not None:
+_UPDATABLE_PLAN_FIELDS = frozenset(KitchenBathMEPPlanUpdate.model_fields)
+
+
+async def update_plan(
+    db: AsyncSession, plan: KitchenBathMEPPlan, data: KitchenBathMEPPlanUpdate
+) -> KitchenBathMEPPlan:
+    """在调用方已鉴权的 plan 对象上应用更新；project_id 等归属字段不可改。"""
+    for key, value in data.model_dump(exclude_unset=True).items():
+        if key in _UPDATABLE_PLAN_FIELDS and value is not None:
             setattr(plan, key, value)
     await db.commit()
     await db.refresh(plan)
