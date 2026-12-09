@@ -114,7 +114,7 @@ sudo cp "$PROJECT_DIR/scripts/nginx-ihome.conf" "$NGINX_CONF"
 # 曾因二次替换产出 /opt/ihome/webapp/distapp/dist 致 try_files 循环 500（2026-08-28）
 sudo ln -sf "$NGINX_CONF" /etc/nginx/sites-enabled/
 sudo nginx -t && sudo nginx -s reload
-echo "  ✅ nginx 已同步并重载（含 8081 HTTP+HTTPS 兼容、/ws/ WebSocket、gzip、安全头）"
+echo "  ✅ nginx 已同步并重载（含 8081 HTTPS + 明文 HTTP 301 跳转、/ws/ WebSocket、gzip、安全头）"
 
 # 配置 systemd (Linux) 或 launchd (macOS)
 if [[ "$OSTYPE" == "darwin"* ]]; then
