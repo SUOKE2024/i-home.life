@@ -9,9 +9,11 @@ from app.models.user import User
 from app.schemas.door_window_waterproof import (
     DoorWindowSpecCreate,
     DoorWindowSpecResponse,
+    DoorWindowSpecUpdate,
     DoorWindowRecommendRequest,
     WaterproofPlanCreate,
     WaterproofPlanResponse,
+    WaterproofPlanUpdate,
     WaterproofAreaRequest,
 )
 from app.auth import get_current_user
@@ -79,7 +81,7 @@ async def recommend_door_window(
 @router.patch("/door-windows/{spec_id}", response_model=DoorWindowSpecResponse)
 async def update_door_window(
     spec_id: str,
-    data: dict,
+    data: DoorWindowSpecUpdate,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -88,9 +90,7 @@ async def update_door_window(
     if not spec:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="门窗选型不存在")
     await verify_project_access(project_id=spec.project_id, current_user=current_user, db=db)
-    updated = await svc.update_door_window(db, spec_id, data)
-    if not updated:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="门窗选型不存在")
+    updated = await svc.update_door_window(db, spec, data)
     resp = DoorWindowSpecResponse.model_validate(updated)
     await ws_manager.broadcast_to_project(spec.project_id, "dw_waterproof.door_window_updated", resp.model_dump())
     return resp
@@ -195,7 +195,7 @@ async def validate_waterproof(
 @router.patch("/waterproof/{plan_id}", response_model=WaterproofPlanResponse)
 async def update_waterproof(
     plan_id: str,
-    data: dict,
+    data: WaterproofPlanUpdate,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -204,9 +204,7 @@ async def update_waterproof(
     if not plan:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="防水方案不存在")
     await verify_project_access(project_id=plan.project_id, current_user=current_user, db=db)
-    updated = await svc.update_waterproof(db, plan_id, data)
-    if not updated:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="防水方案不存在")
+    updated = await svc.update_waterproof(db, plan, data)
     resp = WaterproofPlanResponse.model_validate(updated)
     await ws_manager.broadcast_to_project(plan.project_id, "dw_waterproof.waterproof_updated", resp.model_dump())
     return resp

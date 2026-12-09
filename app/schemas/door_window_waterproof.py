@@ -26,6 +26,28 @@ class DoorWindowSpecCreate(BaseModel):
     notes: str | None = None
 
 
+class DoorWindowSpecUpdate(BaseModel):
+    """门窗选型更新：不含 project_id，归属项目不可经 PATCH 变更"""
+
+    model_config = {"extra": "forbid"}
+
+    room_name: str | None = None
+    location: str | None = None
+    spec_type: str | None = None
+    material: str | None = None
+    width: float | None = None
+    height: float | None = None
+    thickness: float | None = None
+    opening_direction: str | None = None
+    glass_type: str | None = None
+    brand: str | None = None
+    model: str | None = None
+    price: float | None = None
+    has_screen: bool | None = None
+    has_lock: bool | None = None
+    notes: str | None = None
+
+
 class DoorWindowSpecResponse(BaseModel):
     id: str
     project_id: str
@@ -75,6 +97,27 @@ class WaterproofPlanCreate(BaseModel):
     unit_price: float = 0.0
     total_price: float = 0.0
     status: str = "draft"
+    notes: str | None = None
+
+
+class WaterproofPlanUpdate(BaseModel):
+    """防水方案更新：不含 project_id，归属项目不可经 PATCH 变更"""
+
+    model_config = {"extra": "forbid"}
+
+    room_name: str | None = None
+    room_type: str | None = None
+    wall_height_mm: int | None = None
+    floor_area: float | None = None
+    wall_area: float | None = None
+    waterproof_material: str | None = None
+    coating_layers: int | None = None
+    thickness_mm: float | None = None
+    closure_test_hours: int | None = None
+    material_quantity: float | None = None
+    unit_price: float | None = None
+    total_price: float | None = None
+    status: str | None = None
     notes: str | None = None
 
 
