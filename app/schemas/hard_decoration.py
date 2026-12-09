@@ -26,6 +26,21 @@ class HardDecorationSchemeCreate(BaseModel):
         return values
 
 
+class HardDecorationSchemeUpdate(BaseModel):
+    """归属字段（project_id）不可经 PATCH 修改，未知字段一律 422。"""
+
+    room_name: str | None = None
+    scheme_type: str | None = None
+    floor_area: float | None = Field(default=None, ge=0)
+    wall_area: float | None = Field(default=None, ge=0)
+    ceiling_area: float | None = Field(default=None, ge=0)
+    total_budget: float | None = Field(default=None, ge=0)
+    status: str | None = None
+    notes: str | None = None
+
+    model_config = {"extra": "forbid"}
+
+
 class HardDecorationSchemeResponse(BaseModel):
     id: str
     project_id: str
