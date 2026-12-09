@@ -147,12 +147,13 @@ async def list_schemes_by_project(db: AsyncSession, project_id: str) -> list[Sof
     return list(result.scalars().all())
 
 
-async def update_scheme(db: AsyncSession, scheme_id: str, data: dict) -> SoftFurnishingScheme | None:
-    scheme = await get_scheme(db, scheme_id)
-    if not scheme:
-        return None
+SCHEME_UPDATABLE_FIELDS = frozenset({"room_name", "style", "color_scheme", "budget_total", "status", "notes"})
+
+
+async def update_scheme(db: AsyncSession, scheme: SoftFurnishingScheme, data: dict) -> SoftFurnishingScheme:
+    """更新调用方已完成项目访问校验的方案对象；project_id 等归属字段不在白名单内。"""
     for key, value in data.items():
-        if hasattr(scheme, key) and value is not None:
+        if key in SCHEME_UPDATABLE_FIELDS and value is not None:
             setattr(scheme, key, value)
     await db.commit()
     await db.refresh(scheme)

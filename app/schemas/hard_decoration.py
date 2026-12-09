@@ -26,6 +26,19 @@ class HardDecorationSchemeCreate(BaseModel):
         return values
 
 
+class HardDecorationSchemeUpdate(BaseModel):
+    """方案归属（project_id）不可经更新接口修改；未声明字段一律忽略。"""
+
+    room_name: str | None = None
+    scheme_type: str | None = None
+    floor_area: float | None = None
+    wall_area: float | None = None
+    ceiling_area: float | None = None
+    total_budget: float | None = None
+    status: str | None = None
+    notes: str | None = None
+
+
 class HardDecorationSchemeResponse(BaseModel):
     id: str
     project_id: str

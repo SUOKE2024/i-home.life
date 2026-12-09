@@ -9,6 +9,7 @@ from app.auth import get_current_user
 from app.schemas.soft_furnishing import (
     SoftFurnishingSchemeCreate,
     SoftFurnishingSchemeResponse,
+    SoftFurnishingSchemeUpdate,
     SoftFurnishingItemCreate,
     SoftFurnishingItemResponse,
     SoftFurnishingItemStatusUpdate,
@@ -69,7 +70,7 @@ async def get_scheme(
 @router.patch("/schemes/{scheme_id}", response_model=SoftFurnishingSchemeResponse)
 async def update_scheme(
     scheme_id: str,
-    data: dict,
+    data: SoftFurnishingSchemeUpdate,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -77,12 +78,11 @@ async def update_scheme(
     scheme = await svc.get_scheme(db, scheme_id)
     if not scheme:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="方案不存在")
-    await verify_project_access(project_id=scheme.project_id, current_user=current_user, db=db)
-    updated = await svc.update_scheme(db, scheme_id, data)
-    if not updated:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="方案不存在")
+    project_id = scheme.project_id
+    await verify_project_access(project_id=project_id, current_user=current_user, db=db)
+    updated = await svc.update_scheme(db, scheme, data.model_dump(exclude_none=True))
     resp = SoftFurnishingSchemeResponse.model_validate(updated)
-    await ws_manager.broadcast_to_project(scheme.project_id, "soft.scheme.updated", resp.model_dump())
+    await ws_manager.broadcast_to_project(project_id, "soft.scheme.updated", resp.model_dump())
     return resp
 
 

@@ -9,6 +9,7 @@ from app.models.user import User
 from app.schemas.hard_decoration import (
     HardDecorationSchemeCreate,
     HardDecorationSchemeResponse,
+    HardDecorationSchemeUpdate,
     FloorPlanCreate,
     FloorPlanResponse,
     WallFinishCreate,
@@ -242,7 +243,7 @@ async def list_ceilings(
 @router.patch("/schemes/{scheme_id}", response_model=HardDecorationSchemeResponse)
 async def update_scheme(
     scheme_id: str,
-    data: dict,
+    data: HardDecorationSchemeUpdate,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -250,12 +251,11 @@ async def update_scheme(
     scheme = await svc.get_scheme(db, scheme_id)
     if not scheme:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="硬装方案不存在")
-    await verify_project_access(project_id=scheme.project_id, current_user=current_user, db=db)
-    updated = await svc.update_scheme(db, scheme_id, data)
-    if not updated:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="硬装方案不存在")
+    project_id = scheme.project_id
+    await verify_project_access(project_id=project_id, current_user=current_user, db=db)
+    updated = await svc.update_scheme(db, scheme, data.model_dump(exclude_none=True))
     resp = HardDecorationSchemeResponse.model_validate(updated)
-    await ws_manager.broadcast_to_project(scheme.project_id, "hard_decoration.scheme_updated", resp.model_dump())
+    await ws_manager.broadcast_to_project(project_id, "hard_decoration.scheme_updated", resp.model_dump())
     return resp
 
 
