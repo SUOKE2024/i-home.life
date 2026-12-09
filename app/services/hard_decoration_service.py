@@ -276,12 +276,18 @@ async def list_schemes(db: AsyncSession, project_id: str) -> list[HardDecoration
     return list(result.scalars().all())
 
 
+_UPDATABLE_SCHEME_FIELDS = frozenset({
+    "room_name", "scheme_type", "floor_area", "wall_area",
+    "ceiling_area", "total_budget", "status", "notes",
+})
+
+
 async def update_scheme(db: AsyncSession, scheme_id: str, data: dict) -> HardDecorationScheme | None:
     scheme = await get_scheme(db, scheme_id)
     if not scheme:
         return None
     for key, value in data.items():
-        if hasattr(scheme, key) and value is not None:
+        if key in _UPDATABLE_SCHEME_FIELDS and value is not None:
             setattr(scheme, key, value)
     await db.commit()
     await db.refresh(scheme)

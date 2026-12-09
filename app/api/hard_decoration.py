@@ -8,6 +8,7 @@ from app.models.project import Project
 from app.models.user import User
 from app.schemas.hard_decoration import (
     HardDecorationSchemeCreate,
+    HardDecorationSchemeUpdate,
     HardDecorationSchemeResponse,
     FloorPlanCreate,
     FloorPlanResponse,
@@ -242,7 +243,7 @@ async def list_ceilings(
 @router.patch("/schemes/{scheme_id}", response_model=HardDecorationSchemeResponse)
 async def update_scheme(
     scheme_id: str,
-    data: dict,
+    data: HardDecorationSchemeUpdate,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -251,7 +252,7 @@ async def update_scheme(
     if not scheme:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="硬装方案不存在")
     await verify_project_access(project_id=scheme.project_id, current_user=current_user, db=db)
-    updated = await svc.update_scheme(db, scheme_id, data)
+    updated = await svc.update_scheme(db, scheme_id, data.model_dump(exclude_unset=True))
     if not updated:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="硬装方案不存在")
     resp = HardDecorationSchemeResponse.model_validate(updated)
