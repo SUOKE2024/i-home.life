@@ -304,13 +304,27 @@ async def list_door_windows(db: AsyncSession, project_id: str) -> list[DoorWindo
     return list(result.scalars().all())
 
 
-async def update_door_window(db: AsyncSession, spec_id: str, data: dict) -> DoorWindowSpec | None:
-    spec = await get_door_window(db, spec_id)
-    if not spec:
-        return None
+DOOR_WINDOW_UPDATABLE_FIELDS = frozenset({
+    "room_name", "location", "spec_type", "material", "width", "height", "thickness",
+    "opening_direction", "glass_type", "brand", "model", "price", "has_screen", "has_lock", "notes",
+})
+
+WATERPROOF_UPDATABLE_FIELDS = frozenset({
+    "room_name", "room_type", "wall_height_mm", "floor_area", "wall_area", "waterproof_material",
+    "coating_layers", "thickness_mm", "closure_test_hours", "material_quantity", "unit_price",
+    "total_price", "status", "notes",
+})
+
+
+def _apply_updates(obj: object, data: dict, allowed: frozenset[str]) -> None:
     for key, value in data.items():
-        if hasattr(spec, key) and value is not None:
-            setattr(spec, key, value)
+        if key in allowed and value is not None:
+            setattr(obj, key, value)
+
+
+async def update_door_window(db: AsyncSession, spec: DoorWindowSpec, data: dict) -> DoorWindowSpec:
+    """更新已鉴权的门窗选型；project_id 等归属字段不在白名单内，不可改写。"""
+    _apply_updates(spec, data, DOOR_WINDOW_UPDATABLE_FIELDS)
     await db.commit()
     await db.refresh(spec)
     return spec
@@ -349,13 +363,9 @@ async def list_waterproofs(db: AsyncSession, project_id: str) -> list[Waterproof
     return list(result.scalars().all())
 
 
-async def update_waterproof(db: AsyncSession, plan_id: str, data: dict) -> WaterproofPlan | None:
-    plan = await get_waterproof(db, plan_id)
-    if not plan:
-        return None
-    for key, value in data.items():
-        if hasattr(plan, key) and value is not None:
-            setattr(plan, key, value)
+async def update_waterproof(db: AsyncSession, plan: WaterproofPlan, data: dict) -> WaterproofPlan:
+    """更新已鉴权的防水方案；project_id 等归属字段不在白名单内，不可改写。"""
+    _apply_updates(plan, data, WATERPROOF_UPDATABLE_FIELDS)
     await db.commit()
     await db.refresh(plan)
     return plan
