@@ -103,7 +103,7 @@ echo ""
 echo "  🔍 验证修复效果..."
 sleep 2
 
-echo -n "     HTTP  http://118.31.223.213:8081/health ... "
+echo -n "     HTTP  http://118.31.223.213:8081/health（期望 301 → HTTPS）... "
 HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" -m 5 http://118.31.223.213:8081/health 2>/dev/null || echo "FAIL")
 echo "$HTTP_CODE"
 
@@ -117,16 +117,16 @@ echo "$DOMAIN_CODE"
 
 echo ""
 echo "╠════════════════════════════════════════════╣"
-if [ "$HTTP_CODE" = "200" ] && [ "$HTTPS_CODE" = "200" ] && [ "$DOMAIN_CODE" = "200" ]; then
+if [ "$HTTP_CODE" = "301" ] && [ "$HTTPS_CODE" = "200" ] && [ "$DOMAIN_CODE" = "200" ]; then
   echo "║  ✅ 修复成功                                 ║"
   echo "║                                              ║"
   echo "║  https://i-home.life            正常          ║"
-  echo "║  http://118.31.223.213:8081    正常          ║"
+  echo "║  http://118.31.223.213:8081    301 → HTTPS   ║"
   echo "║  https://118.31.223.213:8081   正常 (受信)    ║"
   echo "║  https://i-home.life:8081      正常 (受信)    ║"
 else
   echo "║  ⚠️  可能需要进一步排查                      ║"
-  echo "║  HTTP:   $HTTP_CODE                              ║"
+  echo "║  HTTP:   $HTTP_CODE (期望 301)                   ║"
   echo "║  HTTPS:  $HTTPS_CODE (期望 200)                  ║"
   echo "║  域名:   $DOMAIN_CODE (期望 200)                 ║"
   echo "║  请检查:                                      ║"

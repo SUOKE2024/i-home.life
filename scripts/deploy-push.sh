@@ -222,7 +222,7 @@ HEALTH_OK=0
 for i in $(seq 1 20); do
   sleep 1
   c1=$(rsh "curl -s -o /dev/null -w '%{http_code}' --max-time 4 http://127.0.0.1:8001/health" 2>/dev/null || echo 000)
-  c2=$(rsh "curl -s -o /dev/null -w '%{http_code}' --max-time 4 http://127.0.0.1:8081/health" 2>/dev/null || echo 000)
+  c2=$(rsh "curl -sk -o /dev/null -w '%{http_code}' --max-time 4 https://127.0.0.1:8081/health" 2>/dev/null || echo 000)
   printf '  [%02d] 8001=%s 8081=%s\n' "$i" "$c1" "$c2"
   if [[ "$c1" == "200" && "$c2" == "200" ]]; then HEALTH_OK=1; break; fi
 done
