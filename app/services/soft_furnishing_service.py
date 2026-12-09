@@ -204,11 +204,16 @@ async def list_items(db: AsyncSession, scheme_id: str) -> list[SoftFurnishingIte
     return list(result.scalars().all())
 
 
-async def delete_item(db: AsyncSession, item_id: str) -> bool:
-    result = await db.execute(select(SoftFurnishingItem).where(SoftFurnishingItem.id == item_id))
-    item = result.scalar_one_or_none()
-    if not item:
-        return False
+async def get_item(db: AsyncSession, item_id: str) -> SoftFurnishingItem | None:
+    return await db.get(SoftFurnishingItem, item_id)
+
+
+async def get_storage(db: AsyncSession, storage_id: str) -> StorageSystem | None:
+    return await db.get(StorageSystem, storage_id)
+
+
+async def delete_item(db: AsyncSession, item: SoftFurnishingItem) -> None:
+    """删除调用方已完成授权的单品对象(不按 id 重新查询)"""
     scheme_id = item.scheme_id
     await db.delete(item)
     await db.commit()
@@ -216,14 +221,10 @@ async def delete_item(db: AsyncSession, item_id: str) -> bool:
     scheme = await get_scheme(db, scheme_id)
     if scheme:
         await _update_budget_used(db, scheme)
-    return True
 
 
-async def update_item_status(db: AsyncSession, item_id: str, new_status: str) -> SoftFurnishingItem | None:
-    result = await db.execute(select(SoftFurnishingItem).where(SoftFurnishingItem.id == item_id))
-    item = result.scalar_one_or_none()
-    if not item:
-        return None
+async def update_item_status(db: AsyncSession, item: SoftFurnishingItem, new_status: str) -> SoftFurnishingItem:
+    """更新调用方已完成授权的单品对象(不按 id 重新查询)"""
     item.status = new_status
     await db.commit()
     await db.refresh(item)

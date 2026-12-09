@@ -197,18 +197,8 @@ async def delete_item(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    from sqlalchemy import select
-    from app.models.soft_furnishing import SoftFurnishingItem
-    item_result = await db.execute(select(SoftFurnishingItem).where(SoftFurnishingItem.id == item_id))
-    existing = item_result.scalar_one_or_none()
-    if not existing:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="单品不存在")
-    scheme = await svc.get_scheme(db, existing.scheme_id)
-    if scheme:
-        await verify_project_access(project_id=scheme.project_id, current_user=current_user, db=db)
-    deleted = await svc.delete_item(db, item_id)
-    if not deleted:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="单品不存在")
+    item, _project_id = await _authorize_item(db, item_id, current_user)
+    await svc.delete_item(db, item)
 
 
 @router.patch("/items/{item_id}/status", response_model=SoftFurnishingItemResponse)
@@ -218,16 +208,30 @@ async def update_item_status(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    item = await svc.update_item_status(db, item_id, data.status)
+    item, project_id = await _authorize_item(db, item_id, current_user)
+    item = await svc.update_item_status(db, item, data.status)
+    resp = SoftFurnishingItemResponse.model_validate(item)
+    await ws_manager.broadcast_to_project(project_id, "soft.item.status_changed", resp.model_dump())
+    return resp
+
+
+async def _authorize_item(db: AsyncSession, item_id: str, current_user: User):
+    """单品只查一次并在其所属方案的项目上鉴权;后续写操作必须作用于返回的同一对象。
+
+    方案缺失时无法确定归属,按不存在拒绝,不得跳过鉴权。
+    """
+    item = await svc.get_item(db, item_id)
     if not item:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="单品不存在")
-    resp = SoftFurnishingItemResponse.model_validate(item)
-    # 项目级广播(查 scheme.project_id)
-    scheme = await svc.get_scheme(db, item.scheme_id)
-    if scheme:
-        await verify_project_access(project_id=scheme.project_id, current_user=current_user, db=db)
-        await ws_manager.broadcast_to_project(scheme.project_id, "soft.item.status_changed", resp.model_dump())
-    return resp
+    scheme_id = item.scheme_id
+    scheme = await svc.get_scheme(db, scheme_id)
+    if not scheme:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="单品不存在")
+    project_id = scheme.project_id
+    await verify_project_access(project_id=project_id, current_user=current_user, db=db)
+    if item.id != item_id or item.scheme_id != scheme_id:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="单品归属已变更,请重试")
+    return item, project_id
 
 
 # ── 收纳系统 ──
@@ -271,15 +275,13 @@ async def storage_capacity(
     db: AsyncSession = Depends(get_db),
 ):
     """获取指定收纳系统的容量计算结果"""
-    from sqlalchemy import select
-    from app.models.soft_furnishing import StorageSystem
-    result = await db.execute(select(StorageSystem).where(StorageSystem.id == storage_id))
-    storage = result.scalar_one_or_none()
+    storage = await svc.get_storage(db, storage_id)
     if not storage:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="收纳系统不存在")
     scheme = await svc.get_scheme(db, storage.scheme_id)
-    if scheme:
-        await verify_project_access(project_id=scheme.project_id, current_user=current_user, db=db)
+    if not scheme:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="收纳系统不存在")
+    await verify_project_access(project_id=scheme.project_id, current_user=current_user, db=db)
     return StorageCapacityResult(**svc.compute_storage_capacity(storage))
 
 
