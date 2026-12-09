@@ -96,7 +96,7 @@ class VoiceRealtimeService {
       // https://i-home.life/api → wss://i-home.life
     }
 
-    final queryParams = <String, String>{'token': _token!};
+    final queryParams = <String, String>{};
     if (_projectId != null && _projectId!.isNotEmpty) {
       queryParams['project_id'] = _projectId!;
     }
@@ -104,8 +104,10 @@ class VoiceRealtimeService {
     if (_scenario.isNotEmpty && _scenario != 'default') {
       queryParams['scenario'] = _scenario;
     }
+    if (queryParams.isEmpty) {
+      return Uri.parse('$wsBase/api/voice/realtime');
+    }
     final query = Uri(queryParameters: queryParams).query;
-
     return Uri.parse('$wsBase/api/voice/realtime?$query');
   }
 
@@ -132,7 +134,7 @@ class VoiceRealtimeService {
 
     try {
       final uri = _buildUri();
-      _ws = await wsConnect(uri.toString());
+      _ws = await wsConnect(uri.toString(), accessToken: _token);
       _setStatus(VoiceConnectionStatus.connected);
 
       // 启动心跳

@@ -1,7 +1,7 @@
 """实时语音 WebSocket 端点 —— 对接 Qwen-Audio-3.0-Realtime
 
 提供全双工实时语音交互能力：
-- WebSocket 连接 (ws://host/api/voice/realtime?token=xxx)
+- WebSocket 连接 (ws://host/api/voice/realtime，令牌经 Authorization 头或 Sec-WebSocket-Protocol 传递)
 - 真双工：客户端 ↔ 后端 ↔ Qwen-Audio-3.0-Realtime (WebSocket 桥接)
 - 流式语音识别 + 流式音频输出
 - FunctionCall 工具自主调用
@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agents.concierge import check_escalation
 from app.agents.orchestrator import OrchestratorAgent
 from app.auth.paseto_handler import verify_token, TokenExpiredError, TokenInvalidError
+from app.auth.ws_credentials import extract_ws_access_token
 from app.auth import get_current_user
 from app.config import get_settings
 from app.database import get_db, async_session
@@ -834,10 +835,10 @@ async def voice_realtime_websocket(websocket: WebSocket):  # noqa: C901
     # 无法作为 WS close frame 送达（Starlette 仅回 HTTP 403），自定义关闭码
     # （4001 令牌无效 / 4003 越权 / 4004 项目不存在）全部丢失，客户端无法
     # 区分失败原因。
-    await websocket.accept()
+    token, subprotocol = extract_ws_access_token(websocket)
+    await websocket.accept(subprotocol=subprotocol)
 
-    # 认证
-    token = websocket.query_params.get("token")
+    # 认证（令牌仅取自请求头，不接受 URL query）
     if not token:
         await websocket.close(code=4001, reason="缺少认证令牌")
         return

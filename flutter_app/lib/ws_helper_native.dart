@@ -5,7 +5,14 @@ import 'dart:io';
 
 typedef WsSocket = WebSocket;
 
-Future<WebSocket> wsConnect(String url) => WebSocket.connect(url);
+/// [accessToken] 走 Authorization 头，不进 URL（访问日志会记录请求行）。
+Future<WebSocket> wsConnect(String url, {String? accessToken}) =>
+    WebSocket.connect(
+      url,
+      headers: accessToken == null
+          ? null
+          : <String, dynamic>{'Authorization': 'Bearer $accessToken'},
+    );
 
 abstract class WsState {
   static const int open = WebSocket.open;

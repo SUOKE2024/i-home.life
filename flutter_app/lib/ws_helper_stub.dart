@@ -8,8 +8,12 @@ import 'dart:html' as html;
 
 typedef WsSocket = html.WebSocket;
 
-Future<html.WebSocket> wsConnect(String url) {
-  final ws = html.WebSocket(url);
+/// 浏览器 WebSocket 无法设置请求头，[accessToken] 经子协议
+/// `['bearer', token]` 传递，不进 URL（访问日志会记录请求行）。
+Future<html.WebSocket> wsConnect(String url, {String? accessToken}) {
+  final ws = accessToken == null
+      ? html.WebSocket(url)
+      : html.WebSocket(url, ['bearer', accessToken]);
   final completer = Completer<html.WebSocket>();
   ws.onOpen.first.then((_) => completer.complete(ws));
   ws.onError.first.then((_) => completer.completeError('WebSocket connection failed'));
