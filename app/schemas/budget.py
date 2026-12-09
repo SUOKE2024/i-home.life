@@ -13,6 +13,19 @@ class BudgetLineCreate(BaseModel):
     note: str | None = None
 
 
+class BudgetLineUpdate(BaseModel):
+    """仅允许改金额/描述字段；id、budget_id 等归属字段不在此列，请求体中出现即被忽略。"""
+
+    category: str | None = Field(default=None, min_length=1, max_length=50)
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    estimated_amount: float | None = Field(default=None, ge=0)
+    actual_amount: float | None = Field(default=None, ge=0)
+    unit: str | None = Field(default=None, min_length=1, max_length=20)
+    quantity: float | None = Field(default=None, gt=0)
+    unit_price: float | None = Field(default=None, ge=0)
+    note: str | None = Field(default=None, max_length=500)
+
+
 class BudgetLineResponse(BaseModel):
     id: str
     budget_id: str
