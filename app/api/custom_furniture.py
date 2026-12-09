@@ -171,24 +171,14 @@ async def delete_module(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    deleted, design_id = await svc.delete_module(db, module_id)
-    if not deleted:
+    module = await svc.get_module(db, module_id)
+    if not module:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="模块不存在")
-    if design_id:
-        try:
-            await _verify_design_owner(db, design_id, current_user)
-        except HTTPException as e:
-            # 设计可能已删除，仅做广播
-            logger.warning(
-                "furniture_design_owner_verify_failed",
-                design_id=design_id,
-                module_id=module_id,
-                status_code=e.status_code,
-                detail=str(e.detail),
-            )
-    design = await svc.get_design(db, design_id)
-    if design:
-        await ws_manager.broadcast_to_project(design.project_id, "furniture.module.deleted", {"id": module_id})
+    design = await _verify_design_owner(db, module.design_id, current_user)
+    design_id, project_id = design.id, design.project_id
+    if not await svc.delete_module(db, module_id, design_id):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="模块已变更，请刷新后重试")
+    await ws_manager.broadcast_to_project(project_id, "furniture.module.deleted", {"id": module_id})
 
 
 # ── BOM ──

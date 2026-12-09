@@ -1,6 +1,6 @@
 """F27 定制家具设计器服务层 — 参数化设计 + 板材计算 + BOM + 价格估算 + 规格校验"""
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -106,16 +106,23 @@ async def list_modules(db: AsyncSession, design_id: str) -> list[FurnitureModule
     return list(result.scalars().all())
 
 
-async def delete_module(db: AsyncSession, module_id: str) -> tuple[bool, str | None]:
-    """删除模块，返回 (是否成功, design_id)"""
+async def get_module(db: AsyncSession, module_id: str) -> FurnitureModule | None:
     result = await db.execute(select(FurnitureModule).where(FurnitureModule.id == module_id))
-    module = result.scalar_one_or_none()
-    if not module:
-        return False, None
-    design_id = module.design_id
-    await db.delete(module)
+    return result.scalar_one_or_none()
+
+
+async def delete_module(db: AsyncSession, module_id: str, design_id: str) -> bool:
+    """删除模块：仅当该模块仍属于已鉴权的 design_id 时才删除，返回是否删除"""
+    result = await db.execute(
+        delete(FurnitureModule)
+        .where(FurnitureModule.id == module_id, FurnitureModule.design_id == design_id)
+        .execution_options(synchronize_session=False)
+    )
+    if result.rowcount != 1:
+        await db.rollback()
+        return False
     await db.commit()
-    return True, design_id
+    return True
 
 
 # ── BOM 查询 ──
