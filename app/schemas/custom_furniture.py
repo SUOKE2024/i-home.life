@@ -27,6 +27,27 @@ class CustomFurnitureDesignCreate(BaseModel):
     notes: str | None = None
 
 
+class CustomFurnitureDesignUpdate(BaseModel):
+    """可编辑字段白名单；project_id / id / 时间戳等不可经 PATCH 改写（未知字段 422）"""
+
+    room_name: str | None = None
+    furniture_type: str | None = None
+    total_width: float | None = None
+    total_height: float | None = None
+    total_depth: float | None = None
+    panel_material: str | None = None
+    panel_thickness: float | None = None
+    edge_banding: str | None = None
+    hardware_brand: str | None = None
+    color: str | None = None
+    style: str | None = None
+    total_price: float | None = None
+    status: str | None = None
+    notes: str | None = None
+
+    model_config = {"extra": "forbid"}
+
+
 class CustomFurnitureDesignResponse(BaseModel):
     id: str
     project_id: str
