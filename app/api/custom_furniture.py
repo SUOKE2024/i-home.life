@@ -13,6 +13,7 @@ from app.auth import get_current_user
 from app.schemas.custom_furniture import (
     CustomFurnitureDesignCreate,
     CustomFurnitureDesignResponse,
+    CustomFurnitureDesignUpdate,
     FurnitureModuleCreate,
     FurnitureModuleResponse,
     FurnitureBOMResponse,
@@ -87,14 +88,12 @@ async def get_design(
 @router.patch("/designs/{design_id}", response_model=CustomFurnitureDesignResponse)
 async def update_design(
     design_id: str,
-    data: dict,
+    data: CustomFurnitureDesignUpdate,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     design = await _verify_design_owner(db, design_id, current_user)
-    updated = await svc.update_design(db, design_id, data)
-    if not updated:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="设计不存在")
+    updated = await svc.update_design(db, design, data.model_dump(exclude_none=True))
     resp = CustomFurnitureDesignResponse.model_validate(updated)
     await ws_manager.broadcast_to_project(design.project_id, "furniture.design.updated", resp.model_dump())
     return resp
