@@ -815,7 +815,7 @@ def test_ws_broadcast_device_command_and_scene():
     ).json()
 
     # WS 连接（PASETO token 认证 + 项目归属校验）
-    with ws.websocket_connect(f"/ws/{project_id}?token={token}") as sock:
+    with ws.websocket_connect(f"/ws/{project_id}", headers={"Authorization": f"Bearer {token}"}) as sock:
         msg = sock.receive_json()
         assert msg["event"] == "connected"
 

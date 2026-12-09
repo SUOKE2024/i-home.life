@@ -1079,19 +1079,21 @@ async def metrics():
 async def websocket_endpoint(websocket: WebSocket, project_id: str):  # noqa: C901
     """WebSocket 实时通信端点 — 需 PASETO Token 认证 + 项目归属校验
 
-    客户端通过 query 参数传递 token: ws://host/ws/{project_id}?token=xxx
+    令牌经 Authorization: Bearer 头或 Sec-WebSocket-Protocol 传递（见 app/auth/ws_credentials.py），
+    不接受 URL query 令牌（访问日志会记录请求行）。
     """
     import logging
     from sqlalchemy import select as sql_select
     from app.auth.paseto_handler import verify_token, TokenExpiredError, TokenInvalidError
+    from app.auth.ws_credentials import extract_ws_access_token
     from app.database import async_session
     from app.models.project import Project
     from app.ws import ws_manager
 
     logger = logging.getLogger(__name__)
 
-    # ── 认证: 从 query 参数获取 token ──
-    token = websocket.query_params.get("token")
+    # ── 认证: 仅从请求头获取 token ──
+    token, subprotocol = extract_ws_access_token(websocket)
     if not token:
         await websocket.close(code=4001, reason="缺少认证令牌")
         return
@@ -1122,7 +1124,7 @@ async def websocket_endpoint(websocket: WebSocket, project_id: str):  # noqa: C9
             await websocket.close(code=4003, reason="无权访问此项目")
             return
 
-    await ws_manager.connect(websocket, project_id)
+    await ws_manager.connect(websocket, project_id, subprotocol=subprotocol)
     # 认证成功后通知客户端
     await ws_manager.send_to(websocket, "connected", {
         "project_id": project_id,

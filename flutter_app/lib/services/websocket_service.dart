@@ -16,7 +16,7 @@ enum WsConnectionStatus {
 
 /// WebSocket 客户端服务（单例）
 ///
-/// 连接后端 `/ws/{project_id}?token=PASETO`，
+/// 连接后端 `/ws/{project_id}`（PASETO 令牌经请求头传递，不进 URL），
 /// 支持自动重连（指数退避，最多 5 次）、事件订阅、消息去重。
 class WebSocketService {
   static final WebSocketService _instance = WebSocketService._();
@@ -68,7 +68,7 @@ class WebSocketService {
           .replaceFirst(RegExp(r'/api$'), '');
     }
     return Uri.parse(
-      '$wsBase/ws/${Uri.encodeComponent(_projectId!)}?token=${Uri.encodeQueryComponent(_token!)}',
+      '$wsBase/ws/${Uri.encodeComponent(_projectId!)}',
     );
   }
 
@@ -94,7 +94,7 @@ class WebSocketService {
 
   Future<void> _doConnect() async {
     try {
-      _ws = await wsConnect(_buildUri().toString());
+      _ws = await wsConnect(_buildUri().toString(), accessToken: _token);
       _reconnectAttempts = 0;
       _notifyStatus(WsConnectionStatus.connected);
 

@@ -4,7 +4,7 @@ import { getToken } from '../lib/api'
 /**
  * useProjectSocket — 项目级 WebSocket 订阅（P0 StateSyncHook 落地）
  *
- * - 连接 /ws/{project_id}?token=（PASETO 认证，Nginx/Vite 均已反代 Upgrade）
+ * - 连接 /ws/{project_id}（PASETO 令牌经子协议 ['bearer', token] 传递，不进 URL 以免进访问日志；Nginx/Vite 均已反代 Upgrade）
  * - 服务端事件格式：{"event": "smart.device.state" | "scene.triggered" | ..., "data": {...}}
  * - 心跳保活：收到服务端 ping 自动回 pong（服务端 RECEIVE_TIMEOUT 后探测，不回会被断开）
  * - 断线自动重连（指数退避，最多 5 次后放弃，由调用方降级轮询）
@@ -34,9 +34,10 @@ export default function useProjectSocket(projectId, handlersRef) {
         return
       }
       const proto = window.location.protocol === 'https:' ? 'wss' : 'ws'
-      const ws = new WebSocket(
-        `${proto}://${window.location.host}/ws/${projectId}?token=${encodeURIComponent(token)}`,
-      )
+      const ws = new WebSocket(`${proto}://${window.location.host}/ws/${projectId}`, [
+        'bearer',
+        token,
+      ])
       wsRef.current = ws
       ws.onopen = () => {
         retryRef.current = 0

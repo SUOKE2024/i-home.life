@@ -44,8 +44,11 @@ class ConnectionManager:
         # WebSocket -> project_id 反向映射
         self._ws_to_project: dict[WebSocket, str] = {}
 
-    async def connect(self, websocket: WebSocket, project_id: str):
-        await websocket.accept()
+    async def connect(self, websocket: WebSocket, project_id: str, subprotocol: str | None = None):
+        if subprotocol:
+            await websocket.accept(subprotocol=subprotocol)
+        else:
+            await websocket.accept()
         if project_id not in self._connections:
             self._connections[project_id] = set()
         self._connections[project_id].add(websocket)
