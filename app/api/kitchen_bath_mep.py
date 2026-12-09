@@ -13,6 +13,7 @@ from app.models.kitchen_bath_mep import KitchenBathMEPPlan
 from app.schemas.kitchen_bath_mep import (
     KitchenBathMEPPlanCreate,
     KitchenBathMEPPlanResponse,
+    KitchenBathMEPPlanUpdate,
     MEPPointCreate,
     MEPPointResponse,
     AutoGenerateRequest,
@@ -318,7 +319,7 @@ async def delete_point(
 @router.patch("/plans/{plan_id}", response_model=KitchenBathMEPPlanResponse)
 async def update_plan(
     plan_id: str,
-    data: dict,
+    data: KitchenBathMEPPlanUpdate,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -327,11 +328,9 @@ async def update_plan(
     if not plan:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="厨卫水电方案不存在")
     await verify_project_access(project_id=plan.project_id, current_user=current_user, db=db)
-    updated = await svc.update_plan(db, plan_id, data)
-    if not updated:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="厨卫水电方案不存在")
+    updated = await svc.update_plan(db, plan, data)
     resp = KitchenBathMEPPlanResponse.model_validate(updated)
-    await ws_manager.broadcast_to_project(plan.project_id, "mep_kb.plan_updated", resp.model_dump())
+    await ws_manager.broadcast_to_project(updated.project_id, "mep_kb.plan_updated", resp.model_dump())
     return resp
 
 

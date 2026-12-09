@@ -2,7 +2,7 @@
 
 from datetime import datetime
 from typing import Any
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 
 class KitchenBathMEPPlanCreate(BaseModel):
@@ -18,6 +18,23 @@ class KitchenBathMEPPlanCreate(BaseModel):
     water_heater_type: str | None = None
     water_heater_capacity_l: int | None = None
     status: str = "draft"
+    notes: str | None = None
+
+
+class KitchenBathMEPPlanUpdate(BaseModel):
+    # project_id 不可经更新改挂：未知字段一律 422，防止批量赋值越权
+    model_config = ConfigDict(extra="forbid")
+
+    room_name: str | None = None
+    room_type: str | None = None
+    water_inlets: list[dict[str, Any]] | None = None
+    drains: list[dict[str, Any]] | None = None
+    gas_pipe_layout: list[dict[str, Any]] | None = None
+    electrical_circuits: list[dict[str, Any]] | None = None
+    equipotential_bonding: bool | None = None
+    water_heater_type: str | None = None
+    water_heater_capacity_l: int | None = None
+    status: str | None = None
     notes: str | None = None
 
 
