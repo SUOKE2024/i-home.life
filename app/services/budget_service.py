@@ -173,14 +173,16 @@ async def generate_budget_from_bom(
     return await get_budget(db, project_id)
 
 
-async def update_budget_line(db: AsyncSession, line_id: str, data: dict) -> BudgetLine | None:
-    result = await db.execute(select(BudgetLine).where(BudgetLine.id == line_id))
-    bl = result.scalar_one_or_none()
-    if not bl:
-        return None
+BUDGET_LINE_UPDATABLE_FIELDS = frozenset(
+    {"category", "name", "estimated_amount", "actual_amount", "unit", "quantity", "unit_price", "note"}
+)
 
+
+async def update_budget_line(db: AsyncSession, bl: BudgetLine, data: dict) -> BudgetLine:
+    """更新调用方已完成归属校验的预算行；只写白名单字段，id/budget_id 永不来自请求体。"""
+    budget_id = bl.budget_id
     for key, value in data.items():
-        if hasattr(bl, key):
+        if key in BUDGET_LINE_UPDATABLE_FIELDS:
             setattr(bl, key, value)
 
     await db.commit()
@@ -188,7 +190,7 @@ async def update_budget_line(db: AsyncSession, line_id: str, data: dict) -> Budg
 
     # 注意：get_budget 按 project_id 查询，这里需要按 budget_id 查询以重算总额
     budget_result = await db.execute(
-        select(Budget).where(Budget.id == bl.budget_id).options(selectinload(Budget.lines))
+        select(Budget).where(Budget.id == budget_id).options(selectinload(Budget.lines))
     )
     budget = budget_result.scalar_one_or_none()
     if budget:

@@ -10,6 +10,7 @@ from app.schemas.budget import (
     BudgetCreate,
     BudgetResponse,
     BudgetLineResponse,
+    BudgetLineUpdate,
 )
 from app.auth import get_current_user
 from app.rbac import verify_project_access
@@ -183,11 +184,11 @@ async def generate_budget_plan(
 )
 async def update_budget_line(
     line_id: str,
-    data: dict,
+    data: BudgetLineUpdate,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    # 先校验项目归属，再执行数据库写入（防止 TOCTOU 越权）
+    # 先校验项目归属，再对同一已校验对象执行写入（防止 TOCTOU 越权）
     from sqlalchemy import select
     from app.models.budget import BudgetLine, Budget
     bl_result = await db.execute(select(BudgetLine).where(BudgetLine.id == line_id))
@@ -196,14 +197,13 @@ async def update_budget_line(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="预算行不存在")
     budget_result = await db.execute(select(Budget).where(Budget.id == existing.budget_id))
     budget = budget_result.scalar_one_or_none()
-    if budget:
-        await verify_project_access(project_id=budget.project_id, current_user=current_user, db=db)
-    bl = await budget_service.update_budget_line(db, line_id, data)
-    if not bl:
+    if not budget:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="预算行不存在")
+    project_id = budget.project_id
+    await verify_project_access(project_id=project_id, current_user=current_user, db=db)
+    bl = await budget_service.update_budget_line(db, existing, data.model_dump(exclude_unset=True))
     resp = BudgetLineResponse.model_validate(bl)
-    if budget:
-        await ws_manager.broadcast_to_project(budget.project_id, "budget.line_updated", resp.model_dump())
+    await ws_manager.broadcast_to_project(project_id, "budget.line_updated", resp.model_dump())
     return resp
 
 
