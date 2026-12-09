@@ -21,6 +21,17 @@ class SoftFurnishingSchemeCreate(BaseModel):
     notes: str | None = None
 
 
+class SoftFurnishingSchemeUpdate(BaseModel):
+    """方案归属（project_id）不可经更新接口修改；未声明字段一律忽略。"""
+
+    room_name: str | None = None
+    style: str | None = None
+    color_scheme: dict[str, Any] | None = None
+    budget_total: float | None = None
+    status: str | None = None
+    notes: str | None = None
+
+
 class SoftFurnishingSchemeResponse(BaseModel):
     id: str
     project_id: str
