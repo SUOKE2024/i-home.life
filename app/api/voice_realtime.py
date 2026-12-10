@@ -862,6 +862,14 @@ async def voice_realtime_websocket(websocket: WebSocket):  # noqa: C901
     # ── 项目归属校验: 若指定 project_id 必须验证用户对该项目的访问权限 ──
     if project_id:
         async with async_session() as db:
+            # 令牌内 role 声明在降权后仍有效至过期，鉴权以 DB 当前角色/状态为准
+            auth_row = (
+                await db.execute(select(User.role, User.is_active).where(User.id == user_id))
+            ).one_or_none()
+            if auth_row is None or not auth_row.is_active:
+                await websocket.close(code=4001, reason="用户不存在或已禁用")
+                return
+            user_role = auth_row.role
             result = await db.execute(select(Project).where(Project.id == project_id))
             project = result.scalar_one_or_none()
             if not project:

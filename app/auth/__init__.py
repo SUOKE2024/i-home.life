@@ -13,7 +13,8 @@ from app.models.user import User
 security = HTTPBearer()
 
 # ── 用户对象短 TTL 内存缓存（v1.1.12 性能优化） ──
-# 避免每个认证请求都查 User 表；TTL 30s 平衡一致性与性能。
+# 避免每个认证请求都加载完整 User 行；TTL 30s 平衡一致性与性能。
+# 鉴权字段（role/sub_role/is_active）命中缓存时仍从 DB 校验，不随缓存陈旧。
 # 写操作（更新用户/禁用账户）应调用 invalidate_user_cache 清除缓存。
 _USER_CACHE_TTL = 30  # 秒
 _USER_CACHE_MAX = 512  # 最大缓存条目数
@@ -65,17 +66,26 @@ async def get_current_user(
     if cached is not None:
         exp_at, cached_user = cached
         if now < exp_at:
-            # LRU：移动到末尾
-            _user_cache.move_to_end(user_id)
-            # 重新检查账户状态（缓存内对象可能被禁用）
-            if not cached_user.is_active:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="账户已禁用",
+            # 鉴权字段（role/sub_role/is_active）每次从 DB 读取：缓存是进程内的，
+            # 多 worker 下其他进程的 invalidate_user_cache 清不到本进程条目。
+            auth_row = (
+                await db.execute(
+                    select(User.role, User.sub_role, User.is_active).where(User.id == user_id)
                 )
-            return cached_user
-        else:
-            _user_cache.pop(user_id, None)
+            ).one_or_none()
+            if auth_row is not None and tuple(auth_row) == (
+                cached_user.role,
+                cached_user.sub_role,
+                cached_user.is_active,
+            ):
+                _user_cache.move_to_end(user_id)
+                if not cached_user.is_active:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="账户已禁用",
+                    )
+                return cached_user
+        _user_cache.pop(user_id, None)
 
     result = await db.execute(select(User).where(User.id == user_id))
     user: User | None = result.scalar_one_or_none()

@@ -1086,6 +1086,7 @@ async def websocket_endpoint(websocket: WebSocket, project_id: str):  # noqa: C9
     from app.auth.paseto_handler import verify_token, TokenExpiredError, TokenInvalidError
     from app.database import async_session
     from app.models.project import Project
+    from app.models.user import User
     from app.ws import ws_manager
 
     logger = logging.getLogger(__name__)
@@ -1113,6 +1114,14 @@ async def websocket_endpoint(websocket: WebSocket, project_id: str):  # noqa: C9
 
     # ── 项目归属校验: 防止越权连接任意项目 WS ──
     async with async_session() as db:
+        # 令牌内 role 声明在降权后仍有效至过期，鉴权以 DB 当前角色/状态为准
+        auth_row = (
+            await db.execute(sql_select(User.role, User.is_active).where(User.id == user_id))
+        ).one_or_none()
+        if auth_row is None or not auth_row.is_active:
+            await websocket.close(code=4001, reason="用户不存在或已禁用")
+            return
+        user_role = auth_row.role
         result = await db.execute(sql_select(Project).where(Project.id == project_id))
         project = result.scalar_one_or_none()
         if not project:
