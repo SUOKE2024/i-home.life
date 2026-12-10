@@ -593,8 +593,8 @@ async def test_redeem_showroom_featured_benefit(
     assert resp.status_code == 200, resp.text
     assert resp.json()["balance"] == 8000
 
-    # 权益记录
-    resp = await client.get(f"/api/crews/{crew_id}/benefits", headers=auth_headers)
+    # 权益记录（仅归属账号/管理员可读）
+    resp = await client.get(f"/api/crews/{crew_id}/benefits", headers=owner_headers)
     assert resp.status_code == 200, resp.text
     assert len(resp.json()) == 1
     assert resp.json()[0]["benefit_type"] == "showroom_featured"
