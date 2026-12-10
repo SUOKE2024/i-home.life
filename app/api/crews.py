@@ -322,6 +322,17 @@ async def list_crew_benefits(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """工程队展厅权益兑换记录（按时间倒序）"""
-    benefits = await crew_service.list_crew_benefits(db, crew_id)
+    """工程队展厅权益兑换记录（按时间倒序）。
+
+    记录含付款账号与实扣积分，仅权益归属账号（crew.owner_id）或管理员可读。
+    """
+    crew = await crew_service.get_crew(db, crew_id)
+    if not crew:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="工程队不存在")
+    if crew.owner_id != current_user.id and current_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="仅工程队权益归属账号或管理员可查看展厅权益记录",
+        )
+    benefits = await crew_service.list_crew_benefits(db, crew.id)
     return [CrewBenefitResponse.model_validate(b) for b in benefits]
