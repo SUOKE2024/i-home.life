@@ -54,7 +54,10 @@ async def create_ar_session(body: ScanSessionCreate, db: AsyncSession = Depends(
     data = body.model_dump()
     if data.get("device_capability"):
         data["device_capability"] = dict(data["device_capability"])
-    session = await ar_scan_service.create_session(db, data)
+    try:
+        session = await ar_scan_service.create_session(db, data)
+    except ar_scan_service.SurveyNotInProjectError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     await ws_manager.broadcast_to_project(
         session.project_id,
         "ar.session.created",
@@ -195,7 +198,10 @@ async def apply_ar_session(session_id: str, db: AsyncSession = Depends(get_db), 
     await verify_project_access(project_id=session.project_id, current_user=user, db=db)
     if session.status != "completed":
         raise HTTPException(status_code=400, detail="扫描会话未完成,无法应用")
-    result = await ar_scan_service.apply_session_to_survey(db, session)
+    try:
+        result = await ar_scan_service.apply_session_to_survey(db, session)
+    except ar_scan_service.SurveyNotInProjectError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     await ws_manager.broadcast_to_project(
         session.project_id,
         "ar.session.applied",
