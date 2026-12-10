@@ -1025,8 +1025,26 @@ __all__ = [
 # 扫描会话 CRUD
 # ──────────────────────────────────────────────────────────────
 
+class SurveyNotInProjectError(LookupError):
+    """survey_id 不存在或不属于扫描会话所在项目。"""
+
+
+async def _get_project_survey(db: AsyncSession, survey_id: str, project_id: str) -> Survey:
+    result = await db.execute(
+        select(Survey).where(Survey.id == survey_id, Survey.project_id == project_id)
+    )
+    survey = result.scalar_one_or_none()
+    if survey is None:
+        raise SurveyNotInProjectError("测量记录不存在或不属于该项目")
+    return survey
+
+
 async def create_session(db: AsyncSession, data: dict) -> ScanSession:
     """创建扫描会话,自动检测设备能力并确定扫描方法。"""
+    survey_id = data.get("survey_id")
+    if survey_id:
+        survey_id = (await _get_project_survey(db, survey_id, data["project_id"])).id
+
     capability = data.get("device_capability") or {}
     capability_result = detect_device_capability(capability) if capability else None
 
@@ -1041,7 +1059,7 @@ async def create_session(db: AsyncSession, data: dict) -> ScanSession:
 
     session = ScanSession(
         project_id=data["project_id"],
-        survey_id=data.get("survey_id"),
+        survey_id=survey_id,
         floorplan_id=data.get("floorplan_id"),
         name=data.get("name", "AR 扫描"),
         scanner=data.get("scanner"),
@@ -1324,10 +1342,7 @@ async def apply_session_to_survey(
         await db.flush()
         session.survey_id = survey.id
     else:
-        result = await db.execute(select(Survey).where(Survey.id == session.survey_id))
-        survey = result.scalar_one_or_none()
-        if not survey:
-            return {"error": "survey not found"}
+        survey = await _get_project_survey(db, session.survey_id, session.project_id)
         survey.total_area = session.total_area
         survey.wall_height = session.wall_height
         survey.method = "lidar" if session.scan_method == "lidar" else "visual"
