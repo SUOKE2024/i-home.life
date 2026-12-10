@@ -15,6 +15,14 @@ async def _register_and_login(client: AsyncClient, phone: str = "13900006001") -
     return token, {"Authorization": f"Bearer {token}"}
 
 
+async def _register_contractor(client: AsyncClient, phone: str) -> dict:
+    resp = await client.post(
+        "/api/auth/register",
+        json={"phone": phone, "name": "工程队负责人", "password": "test123456", "role": "contractor"},
+    )
+    return {"Authorization": f"Bearer {resp.json()['access_token']}"}
+
+
 async def _create_project(client: AsyncClient, headers: dict, name: str = "新功能测试项目") -> str:
     resp = await client.post(
         "/api/projects",
@@ -233,7 +241,7 @@ async def test_crew_create_and_list(client: AsyncClient):
             "rating": 4.5,
             "daily_rate": 1000,
         },
-        headers=headers,
+        headers=await _register_contractor(client, "13900006017"),
     )
     assert resp.status_code == 201
     crew_id = resp.json()["id"]
@@ -244,10 +252,10 @@ async def test_crew_create_and_list(client: AsyncClient):
     assert resp.json()["name"] == "测试工程队"
     assert resp.json()["specialties"] == ["mep", "masonry"]
 
-    # 列表
+    # 列表：待审核工程队不进入业主目录
     resp = await client.get("/api/crews", headers=headers)
     assert resp.status_code == 200
-    assert len(resp.json()) >= 1
+    assert all(c["id"] != crew_id for c in resp.json())
 
 
 @pytest.mark.asyncio
@@ -256,6 +264,7 @@ async def test_crew_match(client: AsyncClient):
     project_id = await _create_project(client, headers, "工程队匹配测试")
 
     # 创建 2 个工程队
+    contractor_headers = await _register_contractor(client, "13900006018")
     crew_ids = []
     for crew_name, leader, crew_city, crew_district, qual, specs, rating, rate, duration in [
         ("高分匹配队", "王工长", "北京", "朝阳区", "A", ["mep", "masonry"], 4.8, 900, 50),
@@ -268,7 +277,7 @@ async def test_crew_match(client: AsyncClient):
                 "qualification": qual, "specialties": specs,
                 "rating": rating, "daily_rate": rate, "avg_duration": duration,
             },
-            headers=headers,
+            headers=contractor_headers,
         )
         crew_ids.append(resp.json()["id"])
 

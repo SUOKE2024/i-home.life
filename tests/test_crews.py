@@ -26,7 +26,22 @@ CREW_MATERIALS = {
 }
 
 
-async def _create_crew(client: AsyncClient, headers: dict, name: str = "审核测试队") -> str:
+async def _contractor_headers(client: AsyncClient) -> dict:
+    """工程队入驻仅限 contractor 角色"""
+    resp = await client.post(
+        "/api/auth/register",
+        json={
+            "phone": f"139{uuid.uuid4().int % 10**8:08d}",
+            "name": "工程队负责人",
+            "password": "test123456",
+            "role": "contractor",
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    return {"Authorization": f"Bearer {resp.json()['access_token']}"}
+
+
+async def _create_crew(client: AsyncClient, headers: dict | None = None, name: str = "审核测试队") -> str:
     resp = await client.post(
         "/api/crews",
         json={
@@ -36,7 +51,7 @@ async def _create_crew(client: AsyncClient, headers: dict, name: str = "审核�
             "district": "朝阳区",
             "specialties": ["mep"],
         },
-        headers=headers,
+        headers=headers or await _contractor_headers(client),
     )
     assert resp.status_code == 201, f"创建失败: {resp.json()}"
     return resp.json()["id"]
@@ -99,13 +114,28 @@ async def test_create_crew(client: AsyncClient, auth_headers: dict):
             "status": "available",
             "introduction": "专业施工团队，经验丰富",
         },
-        headers=auth_headers,
+        headers=await _contractor_headers(client),
     )
     assert resp.status_code == 201, f"创建失败: {resp.json()}"
     data = resp.json()
     assert data["name"] == "精英施工队"
     assert data["leader"] == "张工"
     assert "id" in data
+    # 评分/案例数/资质属平台核验字段，不采信自报
+    assert data["rating"] == 4.0
+    assert data["completed_projects"] == 0
+    assert data["qualification"] == "B"
+
+
+@pytest.mark.asyncio
+async def test_non_contractor_cannot_create_crew(client: AsyncClient, auth_headers: dict):
+    """非 contractor 角色不可创建工程队"""
+    resp = await client.post(
+        "/api/crews",
+        json={"name": "业主自建队", "leader": "张工"},
+        headers=auth_headers,
+    )
+    assert resp.status_code == 403
 
 
 @pytest.mark.asyncio
@@ -128,10 +158,10 @@ async def test_list_crews_with_city_filter(client: AsyncClient, auth_headers: di
             "district": "浦东新区",
             "specialties": ["carpentry", "painting"],
         },
-        headers=auth_headers,
+        headers=await _contractor_headers(client),
     )
-    # 按城市过滤
-    resp = await client.get("/api/crews?city=上海", headers=auth_headers)
+    # 按城市过滤（待审核工程队仅管理员目录可见）
+    resp = await client.get("/api/crews?city=上海", headers=await _register_admin(client))
     assert resp.status_code == 200
     data = resp.json()
     assert len(data) >= 1
@@ -147,7 +177,7 @@ async def test_create_crew_minimal_fields(client: AsyncClient, auth_headers: dic
             "name": "快速施工队",
             "leader": "王工",
         },
-        headers=auth_headers,
+        headers=await _contractor_headers(client),
     )
     assert resp.status_code == 201, f"创建失败: {resp.json()}"
     data = resp.json()
@@ -161,7 +191,7 @@ async def test_create_crew_empty_name_fails(client: AsyncClient, auth_headers: d
     resp = await client.post(
         "/api/crews",
         json={"name": "", "leader": "张工"},
-        headers=auth_headers,
+        headers=await _contractor_headers(client),
     )
     assert resp.status_code == 422
 
@@ -174,7 +204,7 @@ async def test_create_crew_default_review_status_pending(
     client: AsyncClient, auth_headers: dict, db_session,
 ):
     """F36: 新创建工程队默认 review_status=pending（未审核不可用）"""
-    crew_id = await _create_crew(client, auth_headers, "待审核施工队")
+    crew_id = await _create_crew(client, None, "待审核施工队")
     result = await db_session.execute(
         select(ConstructionCrew).where(ConstructionCrew.id == crew_id)
     )
@@ -188,7 +218,7 @@ async def test_submit_review_missing_materials_400(
     client: AsyncClient, auth_headers: dict,
 ):
     """F36: 提交审核缺执照/保险必填材料返回 400 并说明缺什么"""
-    crew_id = await _create_crew(client, auth_headers, "缺材料施工队")
+    crew_id = await _create_crew(client, None, "缺材料施工队")
     resp = await client.post(f"/api/crews/{crew_id}/submit", headers=auth_headers)
     assert resp.status_code == 400, f"应返回 400: {resp.json()}"
     detail = resp.json()["detail"]
@@ -202,7 +232,7 @@ async def test_submit_review_with_materials_succeeds(
     client: AsyncClient, auth_headers: dict, db_session,
 ):
     """F36: 补齐执照/保险材料后提交审核成功，保持 pending 待审核"""
-    crew_id = await _create_crew(client, auth_headers, "材料齐全施工队")
+    crew_id = await _create_crew(client, None, "材料齐全施工队")
     resp = await client.post(
         f"/api/crews/{crew_id}/submit",
         json=CREW_MATERIALS,
@@ -223,7 +253,7 @@ async def test_review_crew_requires_admin(
     client: AsyncClient, auth_headers: dict,
 ):
     """F36: 非 admin 调审核接口返回 403"""
-    crew_id = await _create_crew(client, auth_headers)
+    crew_id = await _create_crew(client)
     resp = await client.post(
         f"/api/crews/{crew_id}/review",
         json={"action": "approve", "note": "通过"},
@@ -238,7 +268,7 @@ async def test_crew_approved_appears_in_match(
 ):
     """F36: admin approve 后工程队出现在匹配结果中"""
     project_id = await _create_project(client, auth_headers)
-    crew_id = await _create_crew(client, auth_headers, "审核通过队")
+    crew_id = await _create_crew(client, None, "审核通过队")
     await client.post(f"/api/crews/{crew_id}/submit", json=CREW_MATERIALS, headers=auth_headers)
 
     admin_headers = await _register_admin(client)
@@ -268,7 +298,7 @@ async def test_crew_list_passes_review_status(
     client: AsyncClient, auth_headers: dict,
 ):
     """list_crews 应透传 review_status，已审核通过工程队不再被误标 pending"""
-    crew_id = await _create_crew(client, auth_headers, "审核状态透传队")
+    crew_id = await _create_crew(client, None, "审核状态透传队")
     await client.post(f"/api/crews/{crew_id}/submit", json=CREW_MATERIALS, headers=auth_headers)
 
     admin_headers = await _register_admin(client)
@@ -286,7 +316,7 @@ async def test_crew_rejected_not_in_match(
 ):
     """F36: admin reject 后工程队不出现（且未出现其他 pending 工程队）在匹配结果中"""
     project_id = await _create_project(client, auth_headers)
-    crew_id = await _create_crew(client, auth_headers, "驳回施工队")
+    crew_id = await _create_crew(client, None, "驳回施工队")
     await client.post(f"/api/crews/{crew_id}/submit", json=CREW_MATERIALS, headers=auth_headers)
 
     admin_headers = await _register_admin(client)
@@ -312,7 +342,7 @@ async def test_rejected_crew_resubmit_back_to_pending(
     client: AsyncClient, auth_headers: dict, db_session,
 ):
     """F36: rejected 工程队可重新提交审核回到 pending"""
-    crew_id = await _create_crew(client, auth_headers, "重新提交施工队")
+    crew_id = await _create_crew(client, None, "重新提交施工队")
     await client.post(f"/api/crews/{crew_id}/submit", json=CREW_MATERIALS, headers=auth_headers)
 
     admin_headers = await _register_admin(client)
@@ -337,7 +367,7 @@ async def test_rejected_crew_resubmit_back_to_pending(
 @pytest.mark.asyncio
 async def test_admin_set_crew_showcase_panorama(client: AsyncClient, auth_headers: dict):
     """管理员绑定服务商作品集代表作全景，Response/列表透传"""
-    crew_id = await _create_crew(client, auth_headers, "作品集展厅队")
+    crew_id = await _create_crew(client, None, "作品集展厅队")
     admin_headers = await _register_admin(client)
 
     resp = await client.patch(
@@ -348,7 +378,7 @@ async def test_admin_set_crew_showcase_panorama(client: AsyncClient, auth_header
     assert resp.status_code == 200, resp.text
     assert resp.json()["showcase_panorama_id"] == "pano-showcase-001"
 
-    resp = await client.get("/api/crews", headers=auth_headers)
+    resp = await client.get("/api/crews", headers=admin_headers)
     assert resp.status_code == 200, resp.text
     match = [c for c in resp.json() if c["id"] == crew_id]
     assert match and match[0]["showcase_panorama_id"] == "pano-showcase-001"
@@ -357,7 +387,7 @@ async def test_admin_set_crew_showcase_panorama(client: AsyncClient, auth_header
 @pytest.mark.asyncio
 async def test_non_admin_cannot_update_crew(client: AsyncClient, auth_headers: dict):
     """非管理员无权更新工程队（含作品集绑定）"""
-    crew_id = await _create_crew(client, auth_headers, "权限作品集队")
+    crew_id = await _create_crew(client, None, "权限作品集队")
     resp = await client.patch(
         f"/api/crews/{crew_id}",
         json={"showcase_panorama_id": "pano-x"},
@@ -378,7 +408,7 @@ async def test_create_crew_with_showcase_panorama(client: AsyncClient, auth_head
             "specialties": ["mep"],
             "showcase_panorama_id": "pano-create-001",
         },
-        headers=auth_headers,
+        headers=await _contractor_headers(client),
     )
     assert resp.status_code == 201, resp.text
     assert resp.json()["showcase_panorama_id"] == "pano-create-001"
@@ -397,7 +427,7 @@ async def test_crew_portfolio_not_found(client: AsyncClient, auth_headers: dict)
 @pytest.mark.asyncio
 async def test_crew_portfolio_empty(client: AsyncClient, auth_headers: dict):
     """作品集聚合：无已雇佣项目时 projects 为空列表（诚实标注）"""
-    crew_id = await _create_crew(client, auth_headers, "无项目作品集队")
+    crew_id = await _create_crew(client, None, "无项目作品集队")
     resp = await client.get(f"/api/crews/{crew_id}/portfolio", headers=auth_headers)
     assert resp.status_code == 200, resp.text
     data = resp.json()
@@ -411,7 +441,7 @@ async def test_crew_portfolio_with_hired_project(
 ):
     """作品集聚合：已雇佣项目的施工任务阶段分布 + 质检时间线"""
     project_id = await _create_project(client, auth_headers)
-    crew_id = await _create_crew(client, auth_headers, "有项目作品集队")
+    crew_id = await _create_crew(client, None, "有项目作品集队")
     await client.post(f"/api/crews/{crew_id}/submit", json=CREW_MATERIALS, headers=auth_headers)
 
     admin_headers = await _register_admin(client)
@@ -544,7 +574,7 @@ async def _get_user_id(db_session, phone: str) -> str:
 @pytest.mark.asyncio
 async def test_admin_bind_crew_owner(client: AsyncClient, auth_headers: dict, db_session):
     """管理员平台绑定权益归属账号 owner_id，Response 透传"""
-    crew_id = await _create_crew(client, auth_headers, "权益归属队")
+    crew_id = await _create_crew(client, None, "权益归属队")
     _, phone = await _register_user(client)
     owner_id = await _get_user_id(db_session, phone)
     admin_headers = await _register_admin(client)
@@ -564,7 +594,7 @@ async def test_redeem_showroom_featured_benefit(
     client: AsyncClient, auth_headers: dict, db_session,
 ):
     """权益归属账号兑换「作品集置顶」：积分扣减 + crew.featured=True + 权益记录落库 + 列表置顶"""
-    crew_id = await _create_crew(client, auth_headers, "付费置顶队")
+    crew_id = await _create_crew(client, None, "付费置顶队")
     owner_headers, phone = await _register_user(client)
     owner_id = await _get_user_id(db_session, phone)
     await client.patch(f"/api/crews/{crew_id}", json={"owner_id": owner_id}, headers=await _register_admin(client))
@@ -599,8 +629,8 @@ async def test_redeem_showroom_featured_benefit(
     assert len(resp.json()) == 1
     assert resp.json()[0]["benefit_type"] == "showroom_featured"
 
-    # 列表置顶：featured 工程队排在最前
-    resp = await client.get("/api/crews", headers=auth_headers)
+    # 列表置顶：featured 工程队排在最前（未审核工程队仅管理员目录可见）
+    resp = await client.get("/api/crews", headers=await _register_admin(client))
     assert resp.status_code == 200, resp.text
     assert resp.json()[0]["id"] == crew_id
 
@@ -610,7 +640,7 @@ async def test_redeem_benefit_requires_owner(
     client: AsyncClient, auth_headers: dict, db_session,
 ):
     """非权益归属账号（非 admin）兑换展厅权益返回 403（防止替他人买置顶）"""
-    crew_id = await _create_crew(client, auth_headers, "权限权益队")
+    crew_id = await _create_crew(client, None, "权限权益队")
     owner_headers, phone = await _register_user(client)
     owner_id = await _get_user_id(db_session, phone)
     await client.patch(f"/api/crews/{crew_id}", json={"owner_id": owner_id}, headers=await _register_admin(client))
@@ -631,7 +661,7 @@ async def test_redeem_non_benefit_item_rejected(
     client: AsyncClient, auth_headers: dict, db_session,
 ):
     """普通商城商品（无 benefit_type）不可作为展厅权益兑换 → 400"""
-    crew_id = await _create_crew(client, auth_headers, "非权益队")
+    crew_id = await _create_crew(client, None, "非权益队")
     owner_headers, phone = await _register_user(client)
     owner_id = await _get_user_id(db_session, phone)
     await client.patch(f"/api/crews/{crew_id}", json={"owner_id": owner_id}, headers=await _register_admin(client))
@@ -654,7 +684,7 @@ async def test_redeem_duplicate_benefit_rejected(
     client: AsyncClient, auth_headers: dict, db_session,
 ):
     """同工程队同权益重复兑换 → 400（防重复扣积分）"""
-    crew_id = await _create_crew(client, auth_headers, "重复权益队")
+    crew_id = await _create_crew(client, None, "重复权益队")
     owner_headers, phone = await _register_user(client)
     owner_id = await _get_user_id(db_session, phone)
     await client.patch(f"/api/crews/{crew_id}", json={"owner_id": owner_id}, headers=await _register_admin(client))
@@ -682,7 +712,7 @@ async def test_redeem_benefit_insufficient_points(
     client: AsyncClient, auth_headers: dict, db_session,
 ):
     """积分不足兑换权益 → 400（复用积分扣减校验）"""
-    crew_id = await _create_crew(client, auth_headers, "低分权益队")
+    crew_id = await _create_crew(client, None, "低分权益队")
     owner_headers, phone = await _register_user(client)
     owner_id = await _get_user_id(db_session, phone)
     await client.patch(f"/api/crews/{crew_id}", json={"owner_id": owner_id}, headers=await _register_admin(client))

@@ -122,9 +122,12 @@ async def list_crews(
     city: str | None = None,
     status: str | None = None,
     limit: int = 50,
+    approved_only: bool = True,
 ) -> list[ConstructionCrew]:
     await _sync_expired_benefits(db)
     stmt = select(ConstructionCrew)
+    if approved_only:
+        stmt = stmt.where(ConstructionCrew.review_status == "approved")
     if city:
         stmt = stmt.where(ConstructionCrew.city == city)
     if status:
