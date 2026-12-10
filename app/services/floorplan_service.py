@@ -40,12 +40,18 @@ async def create_floor_plan(db: AsyncSession, data: dict) -> FloorPlan:
     return plan
 
 
+_IMMUTABLE_FIELDS = frozenset({"id", "project_id", "created_at"})
+
+
 async def update_floor_plan(db: AsyncSession, plan_id: str, data: dict) -> FloorPlan | None:
     result = await db.execute(select(FloorPlan).where(FloorPlan.id == plan_id))
     plan = result.scalar_one_or_none()
     if not plan:
         return None
     for key, value in data.items():
+        # 归属校验只针对方案当前所属项目，更新路径不得改写归属
+        if key in _IMMUTABLE_FIELDS:
+            continue
         if hasattr(plan, key):
             if key == "room_status":
                 value = _serialize_room_status(value)

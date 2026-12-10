@@ -108,7 +108,7 @@ async def update_plan(
     if not existing:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="方案不存在")
     await verify_project_access(project_id=existing.project_id, current_user=current_user, db=db)
-    plan = await floorplan_service.update_floor_plan(db, plan_id, data.model_dump())
+    plan = await floorplan_service.update_floor_plan(db, plan_id, data.model_dump(exclude={"project_id"}))
     if not plan:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="方案不存在")
     resp = FloorPlanResponse.model_validate(plan)
