@@ -4,24 +4,23 @@ from pydantic import BaseModel, Field
 
 
 class ConstructionCrewCreate(BaseModel):
+    """工程队入驻申请。
+
+    评分/案例数/资质等级/执照材料属平台核验字段，不接受自报：此处不声明即被忽略，
+    执照材料走 POST /crews/{id}/submit，评分/案例数/资质由管理员 PATCH。
+    """
+
     name: str = Field(min_length=1, max_length=200)
     leader: str = Field(min_length=1, max_length=100)
     phone: str | None = None
     city: str | None = None
     district: str | None = None
-    qualification: str = Field(default="B")
     specialties: list[str] = []
-    rating: float = Field(default=4.0, ge=0, le=5)
-    completed_projects: int = Field(default=0, ge=0)
     avg_duration: int = Field(default=60, ge=1)
     daily_rate: int = Field(default=800, ge=0)
     status: str = Field(default="available")
     introduction: str | None = None
-    # F36 入驻审核材料
-    license_no: str | None = None
-    license_type: str | None = None
-    insurance_no: str | None = None
-    # 设计 4.3 作品集代表作全景（平台授予，非自报）
+    # 设计 4.3 作品集代表作全景
     showcase_panorama_id: str | None = None
 
 

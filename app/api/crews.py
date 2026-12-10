@@ -23,11 +23,13 @@ from app.schemas.construction_crew import (
     CrewBenefitResponse,
 )
 from app.auth import get_current_user
-from app.rbac import require_admin, verify_project_access
+from app.rbac import RoleChecker, require_admin, verify_project_access
 from app.services import crew_service
 from app.ws import ws_manager
 
 router = APIRouter(prefix="/crews", tags=["工程队匹配"])
+
+_allow_crew_create = RoleChecker(["contractor", "admin"])
 
 
 class _CrewSubmitRequest(BaseModel):
@@ -117,14 +119,21 @@ async def list_crews(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    crews = await crew_service.list_crews(db, city=city, status=status_filter, limit=limit)
+    # 未审核通过的工程队仅管理员（入驻审核）可见，不进入业主/服务商展厅目录
+    crews = await crew_service.list_crews(
+        db,
+        city=city,
+        status=status_filter,
+        limit=limit,
+        approved_only=current_user.role != "admin",
+    )
     return [_crew_to_response(c) for c in crews]
 
 
 @router.post("", response_model=ConstructionCrewResponse, status_code=status.HTTP_201_CREATED)
 async def create_crew(
     data: ConstructionCrewCreate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_allow_crew_create),
     db: AsyncSession = Depends(get_db),
 ):
     crew = await crew_service.create_crew(db, data.model_dump())
