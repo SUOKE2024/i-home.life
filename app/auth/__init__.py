@@ -30,6 +30,22 @@ def invalidate_user_cache(user_id: str | None = None) -> None:
         _user_cache.pop(user_id, None)
 
 
+async def load_active_user(user_id: str) -> User | None:
+    """直接查库读取账户，不存在或已禁用返回 None。
+
+    WebSocket 长连接用：不走 ``_user_cache``，管理员禁用后下一帧即生效。
+    """
+    from app.database import async_session
+
+    async with async_session() as db:
+        result = await db.execute(select(User).where(User.id == user_id))
+        user: User | None = result.scalar_one_or_none()
+        if user is None or not user.is_active:
+            return None
+        db.expunge(user)
+        return user
+
+
 async def get_current_user(
     request: Request,
     credentials: HTTPAuthorizationCredentials = Depends(security),
