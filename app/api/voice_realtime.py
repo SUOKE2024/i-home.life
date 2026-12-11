@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agents.concierge import check_escalation
 from app.agents.orchestrator import OrchestratorAgent
 from app.auth.paseto_handler import verify_token, TokenExpiredError, TokenInvalidError
-from app.auth import get_current_user
+from app.auth import get_current_user, load_active_user
 from app.config import get_settings
 from app.database import get_db, async_session
 from app.models.user import User
@@ -550,6 +550,16 @@ async def _qwen_events_to_client(  # noqa: C901
                     args = json.loads(event.get("arguments", "{}"))
                 except json.JSONDecodeError:
                     args = {}
+                if not isinstance(args, dict):
+                    args = {}
+
+                # 工具以该用户身份执行：账户须仍有效；项目只能是连接时已授权的那个
+                # （handler 中 LLM 传入的 project_id 优先于 _project_id）
+                if await load_active_user(user_id) is None:
+                    await websocket.close(code=4001, reason="账户不存在或已禁用")
+                    return
+                if "project_id" in args:
+                    args["project_id"] = session.project_id or ""
 
                 try:
                     # v1.1.31 FP-1: 注入隐式 _db / _project_id，让工具查真实 DB
@@ -849,7 +859,6 @@ async def voice_realtime_websocket(websocket: WebSocket):  # noqa: C901
         return
 
     user_id = payload.get("sub")
-    user_role = payload.get("role", "homeowner")
     project_id = websocket.query_params.get("project_id")
     # 场景画像：default/site/support/elderly，决定 model/turn_detection/audio_prompt
     # 借鉴 Qwen-Audio-3.0-Realtime 场景化能力（工地双工 / 客服共情 / 养老陪伴）
@@ -858,6 +867,13 @@ async def voice_realtime_websocket(websocket: WebSocket):  # noqa: C901
     if not user_id:
         await websocket.close(code=4001, reason="令牌格式无效")
         return
+
+    # 令牌不随账户禁用而失效，必须以库内账户状态与角色为准
+    user = await load_active_user(user_id)
+    if user is None:
+        await websocket.close(code=4001, reason="账户不存在或已禁用")
+        return
+    user_role = user.role
 
     # ── 项目归属校验: 若指定 project_id 必须验证用户对该项目的访问权限 ──
     if project_id:
@@ -932,6 +948,10 @@ async def voice_realtime_websocket(websocket: WebSocket):  # noqa: C901
                     pass
                 continue
             msg_type = msg.get("type", "")
+
+            if await load_active_user(user_id) is None:
+                await websocket.close(code=4001, reason="账户不存在或已禁用")
+                break
 
             # ── 音频输入 ──
             if msg_type == "audio":

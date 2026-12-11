@@ -1083,6 +1083,7 @@ async def websocket_endpoint(websocket: WebSocket, project_id: str):  # noqa: C9
     """
     import logging
     from sqlalchemy import select as sql_select
+    from app.auth import load_active_user
     from app.auth.paseto_handler import verify_token, TokenExpiredError, TokenInvalidError
     from app.database import async_session
     from app.models.project import Project
@@ -1106,10 +1107,26 @@ async def websocket_endpoint(websocket: WebSocket, project_id: str):  # noqa: C9
         return
 
     user_id = payload.get("sub")
-    user_role = payload.get("role", "homeowner")
     if not user_id:
         await websocket.close(code=4001, reason="令牌格式无效")
         return
+
+    # 令牌不随账户禁用而失效，必须以库内账户状态与角色为准
+    user = await load_active_user(user_id)
+    if user is None:
+        # 先 accept，自定义关闭码才能作为 close frame 送达
+        await websocket.accept()
+        await websocket.close(code=4001, reason="账户不存在或已禁用")
+        return
+    user_role = user.role
+
+    async def _close_inactive() -> None:
+        ws_manager.disconnect(websocket)
+        await websocket.close(code=4001, reason="账户不存在或已禁用")
+        await ws_manager.broadcast_to_project(project_id, "member_disconnected", {
+            "user_id": user_id,
+            "reason": "account_inactive",
+        })
 
     # ── 项目归属校验: 防止越权连接任意项目 WS ──
     async with async_session() as db:
@@ -1146,6 +1163,9 @@ async def websocket_endpoint(websocket: WebSocket, project_id: str):  # noqa: C9
                         websocket.receive_text(), timeout=PONG_TIMEOUT
                     )
                     # 收到任意消息（含 pong）即视为存活，继续循环
+                    if await load_active_user(user_id) is None:
+                        await _close_inactive()
+                        break
                     continue
                 except asyncio.TimeoutError:
                     logger.warning(
@@ -1153,6 +1173,9 @@ async def websocket_endpoint(websocket: WebSocket, project_id: str):  # noqa: C9
                     )
                     await websocket.close(code=4002, reason="心跳超时")
                     break
+            if await load_active_user(user_id) is None:
+                await _close_inactive()
+                break
             try:
                 msg = _json.loads(data)
                 event = msg.get("event", "message")
