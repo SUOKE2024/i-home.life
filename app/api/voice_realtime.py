@@ -15,6 +15,8 @@ import binascii
 import json
 import logging
 import re
+import time
+from collections import deque
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends, HTTPException, status
 from pydantic import BaseModel, Field
@@ -40,6 +42,53 @@ router = APIRouter(prefix="/voice", tags=["实时语音"])
 
 # ── 会话实例映射：websocket_id → session ──
 _active_voice_ws: dict[int, VoiceRealtimeSession] = {}
+
+# ── 音频资源预算 ──
+# 单帧解码后 PCM 上限，与上游 websockets.connect(max_size=2**20) 一致
+MAX_AUDIO_FRAME_BYTES = 1 << 20
+# 输入音频契约 16kHz / 16bit / 单声道（见 app/config.py voice_input_audio_format）
+PCM_BYTES_PER_SECOND = 16_000 * 2
+MAX_VOICE_SOCKETS_PER_USER = 2
+MAX_VOICE_SOCKET_OPENS_PER_MINUTE = 10
+# 进程内计数，多 worker 不共享（best-effort）
+_voice_sockets_by_user: dict[str, int] = {}
+_voice_socket_opens: dict[str, deque[float]] = {}
+
+
+def _acquire_voice_slot(user_id: str) -> str | None:
+    """占用该用户的语音套接字名额；超限返回拒绝原因。
+
+    同步执行（无 await），检查与占用之间不会被其他连接插入。
+    """
+    now = time.monotonic()
+    opens = _voice_socket_opens.setdefault(user_id, deque())
+    while opens and now - opens[0] > 60:
+        opens.popleft()
+    if _voice_sockets_by_user.get(user_id, 0) >= MAX_VOICE_SOCKETS_PER_USER:
+        return "语音连接数已达上限"
+    if len(opens) >= MAX_VOICE_SOCKET_OPENS_PER_MINUTE:
+        return "语音连接过于频繁，请稍后再试"
+    opens.append(now)
+    _voice_sockets_by_user[user_id] = _voice_sockets_by_user.get(user_id, 0) + 1
+    return None
+
+
+def _release_voice_slot(user_id: str) -> None:
+    remaining = _voice_sockets_by_user.get(user_id, 0) - 1
+    if remaining > 0:
+        _voice_sockets_by_user[user_id] = remaining
+    else:
+        _voice_sockets_by_user.pop(user_id, None)
+
+
+def _audio_frame_size(audio_b64: object) -> int | None:
+    """不解码地估算 base64 音频帧的 PCM 字节数上界；非法载荷返回 None。"""
+    if not isinstance(audio_b64, str) or not audio_b64.isascii():
+        return None
+    n = len(audio_b64)
+    pad = min(2, n - len(audio_b64.rstrip("=")))
+    return (n - pad) * 3 // 4
+
 
 # ── 索克家居语音助手系统指令 ──
 VOICE_SYSTEM_INSTRUCTIONS = (
@@ -663,6 +712,14 @@ def _decode_audio_data(audio_b64: str) -> bytes:
             return audio_b64.encode() if isinstance(audio_b64, str) else audio_b64
 
 
+async def _close_for_audio_budget(websocket: WebSocket, code: str, message: str) -> None:
+    try:
+        await websocket.send_json({"type": "error", "code": code, "message": message})
+        await websocket.close(code=1009, reason=code)
+    except Exception:
+        pass
+
+
 async def _try_voice_orchestration(
     websocket: WebSocket,
     session: VoiceRealtimeSession,
@@ -871,36 +928,46 @@ async def voice_realtime_websocket(websocket: WebSocket):  # noqa: C901
                 await websocket.close(code=4003, reason="无权访问此项目")
                 return
 
-    # 创建并连接会话
-    session = voice_session_manager.create_session(user_id, project_id, scenario)
-    conn_result = await session.connect()
-    is_realtime = conn_result.get("mode") == "realtime"
+    # 名额必须在打开上游会话前占用，并在 finally 中释放
+    slot_reject = _acquire_voice_slot(user_id)
+    if slot_reject:
+        await websocket.close(code=4029, reason=slot_reject)
+        return
 
     ws_id = id(websocket)
-    _active_voice_ws[ws_id] = session
-
-    # ── Realtime 模式：初始化会话 + 启动后台事件转发 ──
+    session: VoiceRealtimeSession | None = None
     qwen_task: asyncio.Task | None = None
-    if is_realtime:
-        # v1.2.7: 依据 session.model（场景画像覆盖后）选择 instructions，
-        # plus 模型启用 EmoSync 情感感知 + 副语言指令
-        instructions = (
-            VOICE_SYSTEM_INSTRUCTIONS_PLUS
-            if session.model.endswith("-plus")
-            else VOICE_SYSTEM_INSTRUCTIONS
-        )
-        # 语音编排：flag 开启时追加调度指令，让模型自主调用编排工具
-        if settings.voice_agent_orchestration_enabled:
-            instructions += VOICE_ORCHESTRATION_INSTRUCTIONS
-        await session.init_realtime_session(
-            tools=tool_registry.get_qwen_schemas(),
-            instructions=instructions,
-        )
-        qwen_task = asyncio.create_task(
-            _qwen_events_to_client(websocket, session, user_id)
-        )
+    recording_budget = max(0, settings.voice_max_recording_seconds) * PCM_BYTES_PER_SECOND
+    audio_bytes_received = 0
 
     try:
+        # 创建并连接会话
+        session = voice_session_manager.create_session(user_id, project_id, scenario)
+        conn_result = await session.connect()
+        is_realtime = conn_result.get("mode") == "realtime"
+
+        _active_voice_ws[ws_id] = session
+
+        # ── Realtime 模式：初始化会话 + 启动后台事件转发 ──
+        if is_realtime:
+            # v1.2.7: 依据 session.model（场景画像覆盖后）选择 instructions，
+            # plus 模型启用 EmoSync 情感感知 + 副语言指令
+            instructions = (
+                VOICE_SYSTEM_INSTRUCTIONS_PLUS
+                if session.model.endswith("-plus")
+                else VOICE_SYSTEM_INSTRUCTIONS
+            )
+            # 语音编排：flag 开启时追加调度指令，让模型自主调用编排工具
+            if settings.voice_agent_orchestration_enabled:
+                instructions += VOICE_ORCHESTRATION_INSTRUCTIONS
+            await session.init_realtime_session(
+                tools=tool_registry.get_qwen_schemas(),
+                instructions=instructions,
+            )
+            qwen_task = asyncio.create_task(
+                _qwen_events_to_client(websocket, session, user_id)
+            )
+
         # 发送欢迎消息
         await websocket.send_json({
             "type": "connected",
@@ -938,12 +1005,32 @@ async def voice_realtime_websocket(websocket: WebSocket):  # noqa: C901
                 audio_b64 = msg.get("data", "")
                 audio_format = msg.get("format", "pcm16")
 
+                # 预算校验必须先于解码与上游转发；越界即结束会话并关闭上游
+                frame_bytes = _audio_frame_size(audio_b64)
+                if frame_bytes is None or frame_bytes > MAX_AUDIO_FRAME_BYTES:
+                    await _close_for_audio_budget(websocket, "audio_frame_too_large", "音频帧过大或格式无效")
+                    break
+                if audio_bytes_received + frame_bytes > recording_budget:
+                    await _close_for_audio_budget(websocket, "recording_limit_exceeded", "已超过最大录音时长")
+                    break
+                audio_bytes_received += frame_bytes
+
                 if is_realtime:
                     # 真双工：直接转发音频到 Qwen-Audio Realtime
                     await session.send_input_audio_buffer_append(audio_b64)
                 else:
                     # Mock/降级模式
                     audio_data = _decode_audio_data(audio_b64)
+                    # hex/原文回退分支的解码长度可能超出 base64 估算
+                    overflow = len(audio_data) - frame_bytes
+                    if overflow > 0:
+                        audio_bytes_received += overflow
+                        if (len(audio_data) > MAX_AUDIO_FRAME_BYTES
+                                or audio_bytes_received > recording_budget):
+                            await _close_for_audio_budget(
+                                websocket, "recording_limit_exceeded", "已超过最大录音时长",
+                            )
+                            break
                     await _handle_mock_audio(websocket, session, audio_data, audio_format)
 
             # ── 音频结束标记 ──
@@ -1008,4 +1095,8 @@ async def voice_realtime_websocket(websocket: WebSocket):  # noqa: C901
             except asyncio.CancelledError:
                 pass
         _active_voice_ws.pop(ws_id, None)
-        await session.close()
+        try:
+            if session is not None:
+                await session.close()
+        finally:
+            _release_voice_slot(user_id)
