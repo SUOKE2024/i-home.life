@@ -34,6 +34,9 @@ export class ApiClient {
   /** 单飞刷新：并发 401 共享同一次 /api/auth/refresh，避免重复轮换触发族撤销 */
   private _refreshPromise: Promise<boolean> | null = null;
 
+  /** 最近一次刷新是否被服务端明确拒绝（401：refresh 令牌已失效/已撤销） */
+  private _refreshRejected = false;
+
   getToken(): string {
     return localStorage.getItem(TOKEN_KEY) ?? '';
   }
@@ -66,6 +69,7 @@ export class ApiClient {
     if (this._refreshPromise) return this._refreshPromise;
     const rt = this.getRefreshToken();
     if (!rt) return Promise.resolve(false);
+    this._refreshRejected = false;
     this._refreshPromise = (async (): Promise<boolean> => {
       try {
         const res = await fetch(this.buildUrl('/api/auth/refresh'), {
@@ -73,7 +77,10 @@ export class ApiClient {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ refresh_token: rt }),
         });
-        if (!res.ok) return false;
+        if (!res.ok) {
+          this._refreshRejected = res.status === 401;
+          return false;
+        }
         const data = await res.json().catch(() => undefined);
         if (data && data.access_token) {
           this.setTokens(data.access_token, data.refresh_token);
@@ -419,9 +426,41 @@ export class ApiClient {
     return this.request<T>('/api/auth/me');
   }
 
-  /** 退出登录（PASETO 无状态，本地清理 token 即可，对齐 Flutter settings_page._logout） */
-  async logout(): Promise<void> {
-    this.clearToken();
+  /**
+   * 退出登录：先由服务端撤销 access 令牌与 refresh 令牌族（POST /api/auth/logout），确认后才清本地令牌。
+   * 撤销未确认（网络错误/5xx）时保留本地令牌并返回 false——仅删本地副本时，
+   * 已被复制的 refresh 令牌仍可在服务端续签 access 令牌。
+   */
+  async logout(): Promise<boolean> {
+    if (this._refreshPromise) await this._refreshPromise;
+    if (!this.getToken() && !this.getRefreshToken()) {
+      this.clearToken();
+      return true;
+    }
+    const send = (): Promise<Response> => {
+      const token = this.getToken();
+      const rt = this.getRefreshToken();
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      return fetch(this.buildUrl('/api/auth/logout'), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(rt ? { refresh_token: rt } : {}),
+      });
+    };
+    try {
+      let res = await send();
+      if (res.status === 401 && (await this.refreshTokens())) {
+        res = await send();
+      }
+      // access 被拒且 refresh 已失效（或本就没有）：服务端已无可续签的会话，可安全清本地
+      const nothingLeft = res.status === 401 && (!this.getRefreshToken() || this._refreshRejected);
+      if (!res.ok && !nothingLeft) return false;
+      this.clearToken();
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** 项目列表（GET /api/projects，对齐 ProjectListResponse[]） */
