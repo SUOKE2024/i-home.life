@@ -42,6 +42,15 @@ class OfflineCacheService {
     await prefs.remove('$_prefix$key');
   }
 
+  /// 清除全部离线缓存（含同步队列），登出/切换账号时调用，防止数据跨账号残留
+  Future<void> clearAll() async {
+    final prefs = await SharedPreferences.getInstance();
+    final keys = prefs.getKeys().where((k) => k.startsWith(_prefix)).toList();
+    for (final key in keys) {
+      await prefs.remove(key);
+    }
+  }
+
   // ── 同步队列（离线操作回放） ──
   // 使用 enqueueSyncOperation 将离线变更加入队列，网络恢复后分批回放
 
