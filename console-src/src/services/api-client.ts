@@ -419,8 +419,38 @@ export class ApiClient {
     return this.request<T>('/api/auth/me');
   }
 
-  /** 退出登录（PASETO 无状态，本地清理 token 即可，对齐 Flutter settings_page._logout） */
+  /**
+   * 退出登录：先 POST /api/auth/logout（携带 access + refresh 令牌，后端撤销 access jti 与整个 refresh 令牌族），
+   * 服务端确认后才清本地令牌（对齐 webapp lib/api.js logout）。
+   * access 过期（401）时用 refresh 换新令牌后重试一次；refresh 端点 401 说明令牌族已失效，可直接清本地。
+   * 网络错误 / 非 401 失败保留本地令牌并抛错——令牌族未撤销前清本地会让已泄露的 refresh 令牌继续有效。
+   */
   async logout(): Promise<void> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const access = this.getToken();
+      const refresh = this.getRefreshToken();
+      if (!access && !refresh) break;
+      if (access) {
+        const res = await fetch(this.buildUrl('/api/auth/logout'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${access}` },
+          body: JSON.stringify(refresh ? { refresh_token: refresh } : {}),
+        });
+        if (res.ok) break;
+        if (res.status !== 401) throw new Error(`退出登录失败: HTTP ${res.status}`);
+      }
+      if (!refresh || attempt > 0) break;
+      const rr = await fetch(this.buildUrl('/api/auth/refresh'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: refresh }),
+      });
+      if (rr.status === 401) break;
+      if (!rr.ok) throw new Error(`退出登录失败: HTTP ${rr.status}`);
+      const data = await rr.json().catch(() => undefined);
+      if (!data?.access_token) throw new Error('退出登录失败: 刷新令牌响应无效');
+      this.setTokens(data.access_token, data.refresh_token);
+    }
     this.clearToken();
   }
 

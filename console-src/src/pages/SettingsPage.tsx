@@ -58,7 +58,12 @@ export default function SettingsPage() {
 
   async function handleLogout() {
     if (!confirm('确定退出登录？')) return;
-    await apiClient.logout();
+    try {
+      await apiClient.logout();
+    } catch (err) {
+      alert(`退出登录失败，请检查网络后重试（${err instanceof Error ? err.message : String(err)}）`);
+      return;
+    }
     navigate('/');
     // 刷新以重置应用状态
     window.location.reload();
