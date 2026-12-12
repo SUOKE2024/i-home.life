@@ -22,6 +22,9 @@ import 'package:http/http.dart' as http;
 class MockHttpOverrides extends HttpOverrides {
   final Map<String, http.Response> responses;
 
+  /// 请求体与头收集完成后、返回响应前调用。用于断言发出请求时本地状态仍在。
+  final Future<void> Function(MockRequestRecord record)? onRequest;
+
   /// 记录最后一次请求的 URL（可用于验证 URL 构造是否正确）
   Uri? lastRequestUrl;
 
@@ -34,7 +37,7 @@ class MockHttpOverrides extends HttpOverrides {
   /// 全部请求记录（按发出顺序），用于断言「某次」请求的 URL 与请求体
   final List<MockRequestRecord> requests = [];
 
-  MockHttpOverrides(this.responses);
+  MockHttpOverrides(this.responses, {this.onRequest});
 
   /// 最后一次请求体的 JSON 解析结果（非 JSON/空体时为 null）
   Map<String, dynamic>? get lastRequestJson =>
@@ -59,8 +62,19 @@ class MockRequestRecord {
   final String method;
   final String path;
   String? body;
+  final Map<String, List<String>> headers = {};
 
   MockRequestRecord(this.method, this.path, [this.body]);
+
+  String? header(String name) {
+    final target = name.toLowerCase();
+    for (final entry in headers.entries) {
+      if (entry.key.toLowerCase() == target && entry.value.isNotEmpty) {
+        return entry.value.join(',');
+      }
+    }
+    return null;
+  }
 
   /// 请求体的 JSON 解析结果（非 JSON/空体时为 null）
   Map<String, dynamic>? get json => _parseJsonBody(body);
@@ -128,6 +142,12 @@ class _MockHttpClientRequest implements HttpClientRequest {
     final body = bytes.isEmpty ? null : utf8.decode(bytes);
     _overrides.lastRequestBody = body;
     _record.body = body;
+    _record.headers
+      ..clear()
+      ..addAll(_headers.snapshot());
+    if (_overrides.onRequest != null) {
+      await _overrides.onRequest!(_record);
+    }
     final path = url.path;
     for (final entry in responses.entries) {
       if (path.contains(entry.key)) {
@@ -147,6 +167,17 @@ class _MockHttpHeaders implements HttpHeaders {
   @override
   void set(String name, Object value, {bool preserveHeaderCase = false}) {
     _headers[name] = [value.toString()];
+  }
+
+  @override
+  void add(String name, Object value, {bool preserveHeaderCase = false}) {
+    _headers.putIfAbsent(name, () => []).add(value.toString());
+  }
+
+  Map<String, List<String>> snapshot() {
+    return {
+      for (final entry in _headers.entries) entry.key: List<String>.from(entry.value),
+    };
   }
 
   @override
