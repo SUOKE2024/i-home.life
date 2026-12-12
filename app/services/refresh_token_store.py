@@ -21,7 +21,7 @@ import os
 from datetime import datetime, timedelta, timezone
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
@@ -99,14 +99,38 @@ async def get_refresh_token(db: AsyncSession, jti: str) -> RefreshToken | None:
     return await db.get(RefreshToken, jti)
 
 
+async def get_refresh_token_for_update(db: AsyncSession, jti: str) -> RefreshToken | None:
+    """行锁读取（PG SELECT ... FOR UPDATE）并刷新身份映射中的旧值，供轮换判定使用。"""
+    if not jti:
+        return None
+    result = await db.execute(
+        select(RefreshToken)
+        .where(RefreshToken.jti == jti)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return result.scalar_one_or_none()
+
+
 async def mark_refresh_token_used(
     db: AsyncSession, jti: str, rotated_to: str, used_at: datetime
-) -> None:
-    row = await db.get(RefreshToken, jti)
-    if row is not None:
-        row.used_at = used_at
-        row.rotated_to = rotated_to
-        await db.flush()
+) -> bool:
+    """原子占用：仅当该行未使用且未撤销时写入 used_at/rotated_to。
+
+    返回 False 表示已被并发请求抢先轮换（或已撤销），调用方不得再签发后继令牌。
+    """
+    result = await db.execute(
+        update(RefreshToken)
+        .where(
+            RefreshToken.jti == jti,
+            RefreshToken.used_at.is_(None),
+            RefreshToken.revoked.is_(False),
+        )
+        .values(used_at=used_at, rotated_to=rotated_to)
+        .execution_options(synchronize_session=False)
+    )
+    await db.flush()
+    return (result.rowcount or 0) == 1
 
 
 async def revoke_refresh_token_family(db: AsyncSession, family_id: str) -> None:
