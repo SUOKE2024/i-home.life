@@ -7,7 +7,7 @@ import useProjectSocket from './useProjectSocket'
  *
  * - 加载项目 3D 设备图层（设备锚点 + 关联场景 + 最近传感器快照）
  * - 实时推送：WS 订阅 smart.device.state / scene.triggered（StateSyncHook）
- * - 降级纪律：WS 不可用时退化为 30s 轮询，恢复推送后自动停止轮询
+ * - 30s API 轮询常驻（WS 连接时也不停），推送只做加速，真值以 API 记录为准
  * - sendCommand / triggerScene：命令下发时设备热点进入「触发中闪烁」，返回 action_status 诚实标注
  * - 场景触发后相关设备「联动高亮」+ sceneFlash（最近执行结果，供 SceneTriggerOverlay 展示）
  */
@@ -112,15 +112,14 @@ export default function useDeviceOverlay(projectId) {
   }
   const wsConnected = useProjectSocket(projectId, handlersRef)
 
-  // 轮询兜底：WS 未连接时 30s 轮询，推送恢复后自动停止
+  // 30s 轮询常驻：WS 推送只做加速，设备真值始终以 API 记录为准
   useEffect(() => {
     refresh()
-    if (wsConnected) return undefined
     timerRef.current = setInterval(refresh, POLL_MS)
     return () => {
       if (timerRef.current) clearInterval(timerRef.current)
     }
-  }, [refresh, wsConnected])
+  }, [refresh])
 
   useEffect(() => () => {
     flashTimersRef.current.forEach(clearTimeout)
