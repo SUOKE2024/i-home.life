@@ -78,7 +78,10 @@ async def _issue_and_persist(db: AsyncSession, user: User) -> dict:
 
     认证改造 v4.public：登录/注册等改为下发可轮换的 refresh 令牌对；
     refresh 会话行落库，作为复用检测与族撤销的 SSOT。
+    已禁用账户在此统一拒签（所有登录通道共用该出口，勿在调用方各自绕过）。
     """
+    if not user.is_active:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="账户已禁用")
     pair = create_token_pair(user.id, user.role)
     await refresh_token_store.persist_refresh_token(db, pair, user.id)
     return pair
