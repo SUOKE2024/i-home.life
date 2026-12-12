@@ -51,7 +51,22 @@ class _ProjectsPageState extends State<ProjectsPage> {
   @override
   void initState() {
     super.initState();
+    ApiClient().sessionChanges.addListener(_onSessionChanged);
     _load();
+  }
+
+  bool _reloadScheduled = false;
+
+  /// 登出/换号：立即丢弃上一账号的列表，下一帧按新会话重新加载
+  void _onSessionChanged() {
+    if (!mounted) return;
+    setState(() => _projects = []);
+    if (_reloadScheduled) return;
+    _reloadScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _reloadScheduled = false;
+      if (mounted && ApiClient().isLoggedIn) _load();
+    });
   }
 
   Future<void> _load() async {
@@ -850,6 +865,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
 
   @override
   void dispose() {
+    ApiClient().sessionChanges.removeListener(_onSessionChanged);
     _nameCtrl.dispose();
     _locationCtrl.dispose();
     _areaCtrl.dispose();

@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show Random;
 import 'dart:typed_data';
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../config.dart';
@@ -46,13 +48,42 @@ class ApiClient {
   /// 单飞刷新：并发 401 共享同一次 /auth/refresh，避免重复轮换触发族撤销。
   Future<bool>? _refreshFuture;
 
+  /// 离线缓存会话标识：每次新登录随机生成，写入每个缓存键；
+  /// 缓存只对写入它的登录会话可见，登出/换号即失效，杜绝跨账号回放。
+  String? _cacheSession;
+  static const String _cacheSessionKey = 'offline_cache_session_id';
+
+  /// 登录会话变更（新登录/登出）时递增，页面据此丢弃上一账号的内存数据。
+  final ValueNotifier<int> sessionChanges = ValueNotifier<int>(0);
+
   Future<void> loadToken() async {
     final prefs = await SharedPreferences.getInstance();
     _token = prefs.getString(_tokenKey);
     _refreshToken = prefs.getString(_refreshKey);
+    final session = prefs.getString(_cacheSessionKey);
+    if (_token != null && session != null) {
+      _cacheSession = session;
+      return;
+    }
+    // 无法归属到当前登录会话的缓存（未登录或旧版按路径存储）一律丢弃
+    _cacheSession = _token != null ? _newCacheSession() : null;
+    await OfflineCacheService().clearAll();
+    final current = _cacheSession;
+    if (current != null) await prefs.setString(_cacheSessionKey, current);
   }
 
+  /// 新登录会话（密码/一键/WebAuthn 登录）：丢弃上一会话的全部离线缓存。
   Future<void> saveToken(String token, {String? refreshToken}) async {
+    final session = _newCacheSession();
+    _cacheSession = session;
+    await _storeTokens(token, refreshToken);
+    sessionChanges.value++;
+    await OfflineCacheService().clearAll();
+    final prefs = await SharedPreferences.getInstance();
+    if (_cacheSession == session) await prefs.setString(_cacheSessionKey, session);
+  }
+
+  Future<void> _storeTokens(String token, String? refreshToken) async {
     _token = token;
     if (refreshToken != null) _refreshToken = refreshToken;
     final prefs = await SharedPreferences.getInstance();
@@ -63,9 +94,17 @@ class ApiClient {
   Future<void> clearToken() async {
     _token = null;
     _refreshToken = null;
+    _cacheSession = null;
+    sessionChanges.value++;
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_tokenKey);
     await prefs.remove(_refreshKey);
+    await OfflineCacheService().clearAll();
+  }
+
+  static String _newCacheSession() {
+    final rnd = Random.secure();
+    return List.generate(16, (_) => rnd.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
   }
 
   bool get isLoggedIn => _token != null;
@@ -77,6 +116,7 @@ class ApiClient {
     if (existing != null) return existing;
     final rt = _refreshToken;
     if (rt == null || rt.isEmpty) return Future.value(false);
+    final session = _cacheSession;
     final future = () async {
       try {
         final res = await http.post(
@@ -87,9 +127,11 @@ class ApiClient {
         if (res.statusCode != 200) return false;
         final data = jsonDecode(res.body);
         if (data is Map && data['access_token'] != null) {
-          await saveToken(
+          // 刷新期间已登出或换号：丢弃旧会话的轮换结果，不覆盖当前会话令牌
+          if (_cacheSession != session || _refreshToken != rt) return false;
+          await _storeTokens(
             data['access_token'] as String,
-            refreshToken: data['refresh_token'] as String?,
+            data['refresh_token'] as String?,
           );
           return true;
         }
@@ -188,6 +230,8 @@ class ApiClient {
       _requestWithAuth(() => http.delete(_uri(path), headers: _headers));
 
   Future<Result<dynamic>> getList(String path, {bool enableCache = true}) async {
+    final session = _cacheSession;
+    final cacheKey = session == null ? null : 'list:$session:$path';
     try {
       var res = await _send(() => http.get(_uri(path), headers: _headers));
       if (res.statusCode == 401 && await refreshTokens()) {
@@ -207,15 +251,15 @@ class ApiClient {
         );
       }
       // 请求成功，更新离线缓存
-      if (enableCache) {
-        await OfflineCacheService().cacheData('list:$path', decoded);
+      if (enableCache && cacheKey != null && _cacheSession == session) {
+        await OfflineCacheService().cacheData(cacheKey, decoded);
       }
       return Result.success(decoded);
     } on ApiException catch (e) {
-      // 网络超时/断连时降级到缓存，保证离线可浏览
-      if (enableCache && e.isNetwork) {
-        final cached = await OfflineCacheService().getCachedData('list:$path');
-        if (cached != null) return Result.success(cached);
+      // 网络超时/断连时降级到缓存，仅回放本登录会话写入的数据
+      if (enableCache && e.isNetwork && cacheKey != null && _cacheSession == session) {
+        final cached = await OfflineCacheService().getCachedData(cacheKey);
+        if (cached != null && _cacheSession == session) return Result.success(cached);
       }
       return Result.failure(e.message, statusCode: e.statusCode, isNetworkError: e.isNetwork);
     }
