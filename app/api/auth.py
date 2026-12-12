@@ -1,10 +1,12 @@
 from datetime import datetime, timezone
+from typing import NoReturn
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from app.database import get_db
+from app.models.refresh_token import RefreshToken
 from app.models.user import User
 from app.rbac import get_effective_permission_codes
 from app.models.webauthn_credential import WebAuthnCredential
@@ -339,66 +341,78 @@ async def refresh_token(
     if not jti or not user_id:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="刷新令牌格式无效")
 
-    rec = await refresh_token_store.get_refresh_token(db, jti)
+    rec = await refresh_token_store.get_refresh_token_for_update(db, jti)
     if rec is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="刷新令牌不可用")
 
     if rec.revoked:
-        await refresh_token_store.revoke_refresh_token_family(db, rec.family_id)
-        await db.commit()
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="检测到刷新令牌重放，已撤销整个令牌族",
-        )
+        await _revoke_family_and_reject(db, rec.family_id)
 
     db_user = await db.get(User, user_id)
     if db_user is None or not db_user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="账户不存在或已禁用")
 
     if rec.used_at is not None:
-        now = datetime.now(timezone.utc)
-        used_at = rec.used_at if rec.used_at.tzinfo else rec.used_at.replace(tzinfo=timezone.utc)
-        if (now - used_at).total_seconds() <= settings.paseto_refresh_grace_seconds:
-            # grace 窗口内：网络抖动重试，返回轮换后的 RT 原文 + 新签 AT，不撤销族
-            next_rec = (
-                await refresh_token_store.get_refresh_token(db, rec.rotated_to)
-                if rec.rotated_to
-                else None
-            )
-            next_token = (
-                await refresh_token_store.read_refresh_token_text(db, next_rec)
-                if next_rec is not None
-                else None
-            )
-            if next_rec is not None and not next_rec.revoked and next_token:
-                fresh_access = create_token(db_user.id, db_user.role)
-                await db.commit()
-                return TokenResponse(
-                    access_token=fresh_access,
-                    token_type="Bearer",
-                    refresh_token=next_token,
-                    expires_in=settings.paseto_token_expire_minutes * 60,
-                    user=UserResponse.model_validate(db_user),
-                )
-            # rotated_to 缺失/已撤销 → 降级走首次使用路径
-        else:
-            # 超 grace 仍使用旧 RT = 重放，撤销整个族
-            await refresh_token_store.revoke_refresh_token_family(db, rec.family_id)
-            await db.commit()
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="检测到刷新令牌重放，已撤销整个令牌族",
-            )
+        return await _replay_within_grace_or_revoke(db, db_user, rec)
 
-    # 首次有效使用：同族续签新对并持久化
+    # 首次有效使用：条件更新原子占用该行，只有占用成功的请求才签发后继
     pair = create_token_pair(db_user.id, db_user.role, family_id=rec.family_id)
-    await refresh_token_store.mark_refresh_token_used(
+    claimed = await refresh_token_store.mark_refresh_token_used(
         db, jti, rotated_to=pair["refresh_jti"], used_at=datetime.now(timezone.utc)
     )
+    if not claimed:
+        # 并发请求已抢先轮换：按已使用令牌处理（grace 返回唯一后继 / 否则撤族）
+        rec = await refresh_token_store.get_refresh_token_for_update(db, jti)
+        if rec is None or rec.revoked or rec.used_at is None:
+            await _revoke_family_and_reject(db, rec.family_id if rec else None)
+        return await _replay_within_grace_or_revoke(db, db_user, rec)
+
     await refresh_token_store.persist_refresh_token(db, pair, db_user.id)
     await db.commit()
 
     return _token_response(db_user, pair)
+
+
+async def _revoke_family_and_reject(db: AsyncSession, family_id: str | None) -> NoReturn:
+    if family_id:
+        await refresh_token_store.revoke_refresh_token_family(db, family_id)
+    await db.commit()
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="检测到刷新令牌重放，已撤销整个令牌族",
+    )
+
+
+async def _replay_within_grace_or_revoke(
+    db: AsyncSession, db_user: User, rec: RefreshToken
+) -> TokenResponse:
+    """已使用的 RT：grace 窗口内返回已记录的唯一后继；否则视为重放并撤销整族。"""
+    now = datetime.now(timezone.utc)
+    used_at = rec.used_at if rec.used_at.tzinfo else rec.used_at.replace(tzinfo=timezone.utc)
+    if (now - used_at).total_seconds() <= settings.paseto_refresh_grace_seconds:
+        # grace 窗口内：网络抖动重试，返回轮换后的 RT 原文 + 新签 AT，不撤销族
+        next_rec = (
+            await refresh_token_store.get_refresh_token(db, rec.rotated_to)
+            if rec.rotated_to
+            else None
+        )
+        next_token = (
+            await refresh_token_store.read_refresh_token_text(db, next_rec)
+            if next_rec is not None
+            else None
+        )
+        if next_rec is not None and not next_rec.revoked and next_token:
+            fresh_access = create_token(db_user.id, db_user.role)
+            await db.commit()
+            return TokenResponse(
+                access_token=fresh_access,
+                token_type="Bearer",
+                refresh_token=next_token,
+                expires_in=settings.paseto_token_expire_minutes * 60,
+                user=UserResponse.model_validate(db_user),
+            )
+    # 超 grace 或后继缺失/已撤销：已使用的 RT 不得再签发新令牌，视为重放撤销整族
+    await _revoke_family_and_reject(db, rec.family_id)
 
 
 # ═══════════════════════════════════════════
