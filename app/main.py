@@ -164,6 +164,30 @@ def _normalize_endpoint(path: str) -> str:
     return "/".join(normalized)
 
 
+UNMATCHED_PATH_LABEL = "unmatched"
+
+
+def _metric_path_label(route: object, path: str) -> str:
+    """请求 metrics / 端点统计的 path label：只取路由模板，未匹配路由收敛为固定值。
+
+    原始 URL 路径由客户端任意构造，作为 Prometheus label 会永久新增时间序列（进程内不回收），
+    因此未匹配任何路由（404/405/限流 429 等在路由前返回）一律记为 UNMATCHED_PATH_LABEL。
+    """
+    template = getattr(route, "path", None) if route is not None else None
+    if not isinstance(template, str):
+        return UNMATCHED_PATH_LABEL
+    if template in ("", "/"):
+        # 子路由根路径（如 prefix="/api/projects" 下的 "/"）：路由已精确匹配且 prefix 均为静态，
+        # 真实路径基数有界
+        template = path
+    # v1.10.0 修复：FastAPI 0.139 惰性 include（_IncludedRouter）下 route.path 丢失
+    # 外层 APIRouter(prefix="/api") 前缀（如 /dashboard/overview），按真实请求路径
+    # 补全为 /api/dashboard/overview，保证 trace / 监控 label 与前端路径一致
+    if template.startswith("/") and not template.startswith("/api") and path.startswith("/api"):
+        template = "/api" + template
+    return template
+
+
 def _is_uuid(s: str) -> bool:
     """快速判断字符串是否为 UUID 格式。"""
     return len(s) == 36 and s.count("-") == 4
@@ -416,16 +440,7 @@ async def request_tracking_middleware(request: Request, call_next):
         duration_ms = round(duration * 1000, 2)
         http_requests_in_progress.dec()
 
-        # 使用路由模板降低 label 基数
-        route = request.scope.get("route")
-        path_label = getattr(route, "path", path) if route else path
-        if not path_label or path_label == "/":
-            path_label = path
-        # v1.10.0 修复：FastAPI 0.139 惰性 include（_IncludedRouter）下 route.path 丢失
-        # 外层 APIRouter(prefix="/api") 前缀（如 /dashboard/overview），按真实请求路径
-        # 补全为 /api/dashboard/overview，保证 trace / 监控 label 与前端路径一致
-        if path_label.startswith("/") and not path_label.startswith("/api") and path.startswith("/api"):
-            path_label = "/api" + path_label
+        path_label = _metric_path_label(request.scope.get("route"), path)
 
         http_requests_total.labels(
             method=method, path=path_label, status=str(status_code)
