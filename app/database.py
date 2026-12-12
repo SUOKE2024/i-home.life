@@ -1,6 +1,8 @@
+import ssl
+
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine, AsyncSession
 from sqlalchemy.orm import DeclarativeBase
-from sqlalchemy import select, func, text
+from sqlalchemy import select, func, text, make_url
 from sqlalchemy.pool import StaticPool, AsyncAdaptedQueuePool
 from typing import Any, AsyncGenerator
 
@@ -14,6 +16,46 @@ settings = get_settings()
 # echo 仅在 debug 模式下开启（生产环境关闭以避免 IO 开销）
 _is_sqlite = "sqlite" in settings.database_url
 _engine_kwargs: dict[str, Any] = {"echo": settings.debug}
+_database_url: Any = settings.database_url
+
+_LIBPQ_SSL_QUERY_KEYS = ("sslmode", "sslrootcert", "sslcert", "sslkey", "ssl")
+_WEAK_SSLMODES = {"disable", "allow", "prefer"}
+_VERIFIED_SSLMODES = {"require", "verify-ca", "verify-full"}
+
+
+def _resolve_pg_ssl(url: Any, debug: bool) -> tuple[Any, Any]:
+    """把 libpq 风格 sslmode/sslrootcert 转译为 asyncpg 的 ssl 参数，并从 URL 中剥离。
+
+    asyncpg 不接受 sslmode 关键字；不传 ssl 时其默认 prefer 会在 TLS 握手失败后
+    退回明文重连（口令与查询明文外泄）。生产（debug=False）只允许校验证书的 TLS：
+    require 按 verify-full 处理，disable/allow/prefer 拒绝启动。
+    """
+    url = make_url(url)
+    query = url.query
+    mode = str(query.get("sslmode") or query.get("ssl") or "verify-full").lower()
+    rootcert = query.get("sslrootcert")
+    certfile = query.get("sslcert")
+    keyfile = query.get("sslkey")
+    url = url.difference_update_query(_LIBPQ_SSL_QUERY_KEYS)
+
+    if mode in _WEAK_SSLMODES:
+        if debug:
+            return url, mode
+        raise RuntimeError(
+            f"DATABASE_URL sslmode={mode} 允许明文连接数据库，生产环境拒绝启动："
+            "请使用 sslmode=verify-full（必要时以 sslrootcert= 指定受信 CA）以强制 TLS"
+        )
+    if mode not in _VERIFIED_SSLMODES:
+        raise RuntimeError(f"DATABASE_URL sslmode={mode} 无法识别，拒绝启动（TLS 要求无法确认）")
+
+    cafile = None if rootcert in (None, "", "system") else str(rootcert)
+    ctx = ssl.create_default_context(cafile=cafile)
+    ctx.check_hostname = mode != "verify-ca"
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    if certfile:
+        ctx.load_cert_chain(str(certfile), str(keyfile) if keyfile else None)
+    return url, ctx
+
 
 if _is_sqlite:
     _engine_kwargs["poolclass"] = StaticPool
@@ -32,9 +74,10 @@ else:
     # asyncpg 在编码 datetime(aware) 时会与会话 TimeZone 做减法，
     # 若会话 TimeZone 不是 UTC 会报 "can't subtract offset-naive and offset-aware datetimes"。
     # 强制会话 TimeZone=UTC，与代码中 datetime.now(timezone.utc) 保持一致。
-    _engine_kwargs["connect_args"] = {"server_settings": {"TimeZone": "UTC"}}
+    _database_url, _pg_ssl = _resolve_pg_ssl(settings.database_url, settings.debug)
+    _engine_kwargs["connect_args"] = {"server_settings": {"TimeZone": "UTC"}, "ssl": _pg_ssl}
 
-engine = create_async_engine(settings.database_url, **_engine_kwargs)
+engine = create_async_engine(_database_url, **_engine_kwargs)
 
 async_session = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
