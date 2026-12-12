@@ -46,6 +46,9 @@ class ApiClient {
   /// 单飞刷新：并发 401 共享同一次 /auth/refresh，避免重复轮换触发族撤销。
   Future<bool>? _refreshFuture;
 
+  /// 最近一次刷新是否被服务端明确拒绝（401：refresh 令牌已失效/已撤销）。
+  bool _refreshRejected = false;
+
   Future<void> loadToken() async {
     final prefs = await SharedPreferences.getInstance();
     _token = prefs.getString(_tokenKey);
@@ -71,12 +74,48 @@ class ApiClient {
   bool get isLoggedIn => _token != null;
   String? get token => _token;
 
+  /// 退出登录：先由服务端撤销 access 令牌与 refresh 令牌族，确认后才清除本地令牌。
+  ///
+  /// 撤销未确认（网络错误/5xx）时保留本地令牌并返回 false——仅删本地副本时，
+  /// 已被复制的 refresh 令牌仍可在服务端续签 access 令牌。
+  Future<bool> logout() async {
+    final pendingRefresh = _refreshFuture;
+    if (pendingRefresh != null) await pendingRefresh;
+    if (_token == null && (_refreshToken == null || _refreshToken!.isEmpty)) {
+      await clearToken();
+      return true;
+    }
+    Future<http.Response> send() => http.post(
+          _uri('/auth/logout'),
+          headers: _headers,
+          body: jsonEncode({
+            if (_refreshToken != null && _refreshToken!.isNotEmpty) 'refresh_token': _refreshToken,
+          }),
+        );
+    try {
+      var res = await _send(send);
+      if (res.statusCode == 401 && await refreshTokens()) {
+        res = await _send(send);
+      }
+      final revoked = res.statusCode >= 200 && res.statusCode < 300;
+      // access 被拒且 refresh 已失效（或本就没有）：服务端已无可续签的会话，可安全清本地
+      final nothingLeft = res.statusCode == 401 &&
+          (_refreshToken == null || _refreshToken!.isEmpty || _refreshRejected);
+      if (!revoked && !nothingLeft) return false;
+      await clearToken();
+      return true;
+    } on ApiException {
+      return false;
+    }
+  }
+
   /// 刷新令牌（单飞）。成功返回 true 并更新本地令牌；失败返回 false。
   Future<bool> refreshTokens() {
     final existing = _refreshFuture;
     if (existing != null) return existing;
     final rt = _refreshToken;
     if (rt == null || rt.isEmpty) return Future.value(false);
+    _refreshRejected = false;
     final future = () async {
       try {
         final res = await http.post(
@@ -84,7 +123,10 @@ class ApiClient {
           headers: {'Content-Type': 'application/json'},
           body: jsonEncode({'refresh_token': rt}),
         );
-        if (res.statusCode != 200) return false;
+        if (res.statusCode != 200) {
+          _refreshRejected = res.statusCode == 401;
+          return false;
+        }
         final data = jsonDecode(res.body);
         if (data is Map && data['access_token'] != null) {
           await saveToken(

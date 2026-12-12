@@ -98,7 +98,15 @@ class _SettingsPageState extends State<SettingsPage> {
       ),
     );
     if (confirmed == true) {
-      await _api.clearToken();
+      final revoked = await _api.logout();
+      if (!revoked) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('退出失败：服务器未确认注销登录状态，请检查网络后重试')),
+          );
+        }
+        return;
+      }
       // 清除 Passkey 注册标记和登录记录
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove('passkey_registered');
