@@ -56,6 +56,8 @@ export default function useProjectSocket(projectId, handlersRef) {
           return
         }
         if (event === 'pong') return
+        // `_sender_id` 只出现在客户端转发帧上，服务端业务推送不带；此类帧不可作为真值
+        if (data && typeof data === 'object' && '_sender_id' in data) return
         handlersRef.current?.[event]?.(data || {})
       }
       ws.onclose = () => {

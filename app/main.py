@@ -1163,11 +1163,9 @@ async def websocket_endpoint(websocket: WebSocket, project_id: str):  # noqa: C9
                 if event == "pong":
                     # 服务端主动 ping 的回复，无需处理
                     continue
-                payload_data = msg.get("data", {})
-                # 注入发送者信息
-                payload_data["_sender_id"] = user_id
-                payload_data["_sender_role"] = user_role
-                await ws_manager.broadcast_to_project(project_id, event, payload_data)
+                # 通道只读：项目事件（设备状态/场景/聊天/任务卡等）仅由服务端业务路径广播，
+                # 客户端自选事件名与载荷一律不重放，防止伪造他人看到的实时状态。
+                await ws_manager.send_to(websocket, "error", {"message": "不支持的客户端事件，仅接受 ping/pong"})
             except _json.JSONDecodeError:
                 await ws_manager.send_to(websocket, "error", {"message": "消息格式无效，需为合法 JSON"})
             except Exception as e:
