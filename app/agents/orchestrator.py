@@ -13,6 +13,18 @@ PROCESS_OVERVIEW_KEYWORDS = (
     "全套流程", "装修流程", "总流程",
 )
 
+# LLM 分类结果只接受系统提示词中列出的 intent；模型输出受用户消息影响，
+# 列表外的值（如管理员专用的商业运营 intent）一律回退规则分类。
+LLM_CLASSIFIABLE_INTENTS = frozenset({
+    "design", "budget", "procurement", "construction", "qa_inspector", "settlement",
+    "concierge", "content_publish", "ar_measurement", "floorplans", "structural",
+    "lighting", "smart_home", "scene_automation", "custom_furniture", "tasks",
+    "change_orders", "crews", "vr_panorama", "ai_render", "sketch_to_3d", "kitchen",
+    "bathroom", "mep", "appliance", "furniture", "door_window", "files", "products",
+    "identity", "notifications", "takeoff", "ifc_export", "soft_furnishing",
+    "hard_decoration", "points", "cad_import", "general",
+})
+
 
 def _section_unavailable(briefing: dict, key: str, exc: Exception) -> None:
     """项目周报单段数据获取失败 → 该段诚实标注，不阻断其它段。
@@ -174,7 +186,10 @@ class OrchestratorAgent(BaseAgent):
                 start = result.find("```") + 3
                 end = result.find("```", start)
                 result = result[start:end].strip()
-            return json.loads(result)
+            parsed = json.loads(result)
+            if not isinstance(parsed, dict) or parsed.get("intent") not in LLM_CLASSIFIABLE_INTENTS:
+                raise ValueError("LLM 返回的 intent 不在允许列表内")
+            return parsed
         except Exception as e:
             logger.warning(
                 "classify_intent_llm_failed: msg=%r provider=%s error=%s; "
