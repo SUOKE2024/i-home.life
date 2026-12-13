@@ -1086,7 +1086,7 @@ async def websocket_endpoint(websocket: WebSocket, project_id: str):  # noqa: C9
     from app.auth.paseto_handler import verify_token, TokenExpiredError, TokenInvalidError
     from app.database import async_session
     from app.models.project import Project
-    from app.ws import ws_manager
+    from app.ws import WS_LIMIT_CLOSE_CODE, ws_manager, ws_slot_limiter
 
     logger = logging.getLogger(__name__)
 
@@ -1122,14 +1122,17 @@ async def websocket_endpoint(websocket: WebSocket, project_id: str):  # noqa: C9
             await websocket.close(code=4003, reason="无权访问此项目")
             return
 
-    await ws_manager.connect(websocket, project_id)
-    # 认证成功后通知客户端
-    await ws_manager.send_to(websocket, "connected", {
-        "project_id": project_id,
-        "user_id": user_id,
-        "role": user_role,
-    })
+    if not ws_slot_limiter.acquire(user_id):
+        await websocket.close(code=WS_LIMIT_CLOSE_CODE, reason="连接数已达上限")
+        return
     try:
+        await ws_manager.connect(websocket, project_id)
+        # 认证成功后通知客户端
+        await ws_manager.send_to(websocket, "connected", {
+            "project_id": project_id,
+            "user_id": user_id,
+            "role": user_role,
+        })
         import asyncio
         import json as _json
         from app.ws import RECEIVE_TIMEOUT, PONG_TIMEOUT
@@ -1179,3 +1182,4 @@ async def websocket_endpoint(websocket: WebSocket, project_id: str):  # noqa: C9
         logger.error(f"WebSocket 异常断开: project={project_id}, user={user_id}, error={e}")
     finally:
         ws_manager.disconnect(websocket)
+        ws_slot_limiter.release(user_id)
