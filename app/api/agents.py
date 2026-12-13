@@ -352,9 +352,14 @@ AGENT_TYPE_TO_INTENT: dict[str, str] = {
     # "orchestrator" 不在此表中 → 触发自动分类
 }
 
-# v1.15.x: 平台运营专用意图（数据含用户反馈/平台财务，仅管理员可用；
-# 显式指定时非管理员 403，隐式分类不会命中这些意图）
+# v1.15.x: 平台运营专用意图（数据含用户反馈/平台财务，仅管理员可用）。
+# 显式指定与 LLM 分类得到的 intent 都必须经 _business_ops_forbidden 校验后才能路由。
 _BUSINESS_OPS_INTENTS = frozenset({"marketing", "competitor_research", "growth", "finance_recon"})
+_BUSINESS_OPS_FORBIDDEN_DETAIL = "该 Agent 为平台运营专用（仅管理员可用）"
+
+
+def _business_ops_forbidden(intent: str, user: User) -> bool:
+    return intent in _BUSINESS_OPS_INTENTS and user.role != "admin"
 
 
 # v1.13.3（全链路闭环补齐）：intent → agent_name 映射（L4 偏好注入用，
@@ -751,18 +756,18 @@ async def chat_with_agent(  # noqa: C901
             )
         if explicit_intent:
             intent = explicit_intent
-            # v1.15.x 商业运营 Agent 角色门控：平台数据（用户反馈/财务）仅管理员
-            if intent in _BUSINESS_OPS_INTENTS and current_user.role != "admin":
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="该 Agent 为平台运营专用（仅管理员可用）",
-                )
         else:
             classification = await agent.classify_intent(
                 data.message, db=db, user_id=current_user.id,
                 project_id=data.project_id,
             )
             intent = classification.get("intent", "general")
+        # v1.15.x 商业运营 Agent 角色门控：平台数据（用户反馈/财务）仅管理员
+        if _business_ops_forbidden(intent, current_user):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=_BUSINESS_OPS_FORBIDDEN_DETAIL,
+            )
 
         # v1.4.x 意图成本路由观测：记录每次意图解析的成本档位（best-effort）
         try:
@@ -1454,11 +1459,10 @@ async def chat_stream(  # noqa: C901
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"未知的 agent_type: {data.agent_type}（可用 Agent 列表见 /api/a2a/agents）",
         )
-    if precomputed_explicit_intent and precomputed_explicit_intent in _BUSINESS_OPS_INTENTS \
-            and current_user.role != "admin":
+    if precomputed_explicit_intent and _business_ops_forbidden(precomputed_explicit_intent, current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="该 Agent 为平台运营专用（仅管理员可用）",
+            detail=_BUSINESS_OPS_FORBIDDEN_DETAIL,
         )
 
     async def generate_sse():
@@ -1480,6 +1484,11 @@ async def chat_stream(  # noqa: C901
                     project_id=data.project_id,
                 )
                 intent = classification.get("intent", "general")
+            # SSE 响应已开始无法再返回 403，以 error 事件拒绝并结束流
+            if _business_ops_forbidden(intent, current_user):
+                payload = {'event': 'error', 'content': _BUSINESS_OPS_FORBIDDEN_DETAIL, 'status': 403}
+                yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                return
 
             # v1.4.x 意图成本路由观测：记录每次意图解析的成本档位（best-effort）
             try:
