@@ -32,6 +32,7 @@ from app.models.project import Project
 from app.services.voice_realtime_service import voice_session_manager, VoiceRealtimeSession
 from app.services.agent_tool_registry import tool_registry
 from app.services.reply_templates import ReplyTemplates
+from app.ws import WS_LIMIT_CLOSE_CODE, ws_slot_limiter
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -871,6 +872,18 @@ async def voice_realtime_websocket(websocket: WebSocket):  # noqa: C901
                 await websocket.close(code=4003, reason="无权访问此项目")
                 return
 
+    if not ws_slot_limiter.acquire(user_id):
+        await websocket.close(code=WS_LIMIT_CLOSE_CODE, reason="连接数已达上限")
+        return
+    try:
+        await _run_voice_session(websocket, user_id, project_id, scenario)
+    finally:
+        ws_slot_limiter.release(user_id)
+
+
+async def _run_voice_session(  # noqa: C901
+    websocket: WebSocket, user_id: str, project_id: str | None, scenario: str | None,
+) -> None:
     # 创建并连接会话
     session = voice_session_manager.create_session(user_id, project_id, scenario)
     conn_result = await session.connect()

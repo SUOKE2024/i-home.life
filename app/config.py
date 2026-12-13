@@ -762,6 +762,11 @@ class Settings(BaseSettings):
     # 默认 30 次/分钟（页面打开一次性上报 + 未来自适应采样约 1/s 均远低于此值），
     # 防伪造上传刷场景触发；0/负值视为不限流（测试/特殊场景）。
     sensor_snapshot_rate_limit_per_minute: int = 30
+    # 长连接 WebSocket 上限（项目实时通道 /ws/{project_id} + 实时语音 /api/voice/realtime 共用）：
+    # 每个 socket 长期占用 uvicorn --limit-concurrency（scripts/ihome.service 为 100）的一个名额，
+    # 进程上限须小于该值为 HTTP 请求保留名额；超限的新连接以 4029 关闭。
+    ws_max_connections_per_user: int = 5
+    ws_max_connections_per_process: int = 50
 
     # ── A5 采购交付透明度 ──
     # 启用后 /api/procurement/orders/{order_id}/delivery 等端点可使用
