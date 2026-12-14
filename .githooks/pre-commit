@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# 提交前敏感信息扫描（零第三方依赖，git hooks 兜底）
+#
+# 安装: bash scripts/install-git-hooks.sh   → git config core.hooksPath .githooks
+#            （本机装了 pre-commit 时，会叠加运行 .pre-commit-config.yaml 的框架门禁）
+# 绕过: git commit --no-verify（请确认你理解风险）
+#
+# 只扫描「本次新增的行」，命中即拒绝提交；占位符（EXAMPLE / CHANGE_ME / ${VAR} 等）放行。
+set -uo pipefail
+
+cd "$(git rev-parse --show-toplevel)" || exit 1
+
+files=$(git diff --cached --name-only --diff-filter=ACM)
+if [ -z "$files" ]; then
+    exit 0
+fi
+
+# 命中即拒绝的敏感信息模式（grep -E，扫描时统一 -i）
+PATTERNS=(
+    # 口令赋值（PASSWORD / passwd / pwd）
+    "(password|passwd|pwd)[[:space:]]*['\"]?[[:space:]]*[:=][[:space:]]*['\"][^[:space:]'\"]{8,}"
+    # 变量名含 token/secret/key/secret 的赋值（SUOKE_TOKEN = "..." / api_key: "..."）
+    "(^|[^A-Za-z0-9])([A-Za-z0-9_]{0,32})(token|secret|api_?key|access_?key|private_?key|app_?secret)[[:space:]]*['\"]?[[:space:]]*[:=][[:space:]]*['\"][^[:space:]'\"]{8,}"
+    # 私钥文件内容
+    "-----BEGIN[[:space:]]+(RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----"
+    # JWT
+    "eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\."
+    # 常见厂商密钥格式
+    "sk-[A-Za-z0-9]{32,}"
+    "AKIA[0-9A-Z]{16}"
+    "LTAI[0-9A-Za-z]{12,}"
+    # .env 风格：变量名含 PASSWORD/SECRET/TOKEN/KEY 且值 ≥16 字符
+    "^\+[A-Z0-9_]*(PASSWORD|SECRET|TOKEN|KEY)[A-Z0-9_]*=[^[:space:]$\"',)]{16,}"
+)
+
+# 误报放行（占位符 / 文档示例）
+ALLOW_RE='EXAMPLE|CHANGE_ME|CHANGEME|your[-_]|placeholder|DUMMY|xxxx|\$\{|\$ENV|<[^>]*>'
+
+failed=0
+for f in $files; do
+    # 文档、示例、锁文件、二进制不扫
+    case "$f" in
+        *.md | *.mdx | *.markdown | *.txt | *.example | *.sample | *.template) continue ;;
+        *.png | *.jpg | *.jpeg | *.gif | *.svg | *.webp | *.ico | *.pdf) continue ;;
+        *.woff | *.woff2 | *.ttf | *.eot | *.mp4 | *.webm | *.mp3 | *.wav) continue ;;
+        *.lock | *package-lock.json | *pubspec.lock | *uv.lock | *poetry.lock) continue ;;
+        .githooks/* | .pre-commit-config.yaml) continue ;;
+    esac
+    [ -f "$f" ] || continue
+
+    # 只取新增行（跳过二进制 diff）
+    added=$(git diff --cached -U0 -- "$f" 2>/dev/null | grep -a -E '^\+' | grep -a -v -E '^\+\+\+')
+    [ -z "$added" ] && continue
+
+    for pattern in "${PATTERNS[@]}"; do
+        hits=$(printf '%s\n' "$added" | grep -a -i -E -- "$pattern" | grep -a -v -i -E "$ALLOW_RE" || true)
+        if [ -n "$hits" ]; then
+            echo "❌ 检测到疑似敏感信息: $f"
+            printf '%s\n' "$hits" | head -5
+            failed=1
+        fi
+    done
+
+    # 真实 .env 文件（非 example/sample）一律拒绝入库
+    case "$f" in
+        .env | .env.* | */.env | */.env.*)
+            case "$f" in
+                *.example | *.sample | *.template) ;;
+                *)
+                    echo "❌ 拒绝提交环境变量文件: $f（请加入 .gitignore，密钥走 Vault/环境变量注入）"
+                    failed=1
+                    ;;
+            esac
+            ;;
+    esac
+done
+
+if [ "$failed" -ne 0 ]; then
+    echo ""
+    echo "提交被拒绝。请移除敏感信息后重试；确认为误报可用 git commit --no-verify 绕过。"
+    exit 1
+fi
+
+# 装了 pre-commit 框架时叠加运行仓级门禁（.pre-commit-config.yaml）
+if command -v pre-commit >/dev/null 2>&1 && [ -f .pre-commit-config.yaml ]; then
+    echo "🔗 运行 pre-commit 框架钩子（.pre-commit-config.yaml）..."
+    if ! pre-commit run --hook-stage pre-commit; then
+        echo "❌ pre-commit 门禁未通过，提交被拒绝。"
+        exit 1
+    fi
+fi
+
+exit 0
