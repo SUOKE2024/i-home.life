@@ -220,3 +220,41 @@ sequenceDiagram
 3. 应用侧身份补强（P1）：跨主体对接补密钥对 / 合作伙伴 API Key 绑定，替代纯白名单校验。
 4. 关注 ATH 2.0 配套标准发布，评估多方可信协作能力补齐路径。
 5. ~~部署 v1.20.x 后复跑生产审计~~ **已完成（2026-10-22）**：生产复跑 OWASP 9/10 + ATH 5/5，代码哈希与本地一致。
+
+---
+
+## 八、跨仓 ATH 能力矩阵引用（2026-12-15）
+
+本节引用三仓统一的 ATH 能力矩阵，用于说明「本仓能力在生态中的位置」，
+避免各仓分别自评时口径漂移。矩阵事实源（宿主仓：索克俱乐部）：
+
+- `suoke.club/docs/ATH_CAPABILITY_MATRIX_2026_12.md`（三仓 10 项能力对照 + 差距与收敛计划）
+- `suoke.club/backend/contracts/ECOSYSTEM_TOKEN_CONTRACT.md`（跨品牌令牌契约，ATH 之前的身份可信前提）
+- `suoke.club/backend/contracts/role_mapping.json`（跨品牌角色映射，「缺失即降权」红线）
+
+### 8.1 家居侧在矩阵中的位置（如实口径）
+
+| 能力项 | 家居侧状态 | 事实源 |
+|---|---|---|
+| 用户身份（PASETO v4.public） | ✅ 强制 | `app/auth/paseto_handler.py::verify_token` |
+| 智能体身份 | ◐ 可配（AID 为自生成标识） | `app/services/agent_handshake.py::verify_agent_identity` |
+| 三方可信握手 | ✅ 强制（`agent_handshake_required` 默认 True） | `app/api/a2a.py::_verify_task_handshake` |
+| 会话票据强制 | ✅ 强制（缺凭证 403） | 同上 |
+| 最小权限 scope | ◐ 应用注册表 + scope 白名单 | `agent_handshake.REGISTERED_APPS` |
+| 去中心化凭证 / 双向回执 | ✗ 未实现 | — |
+| 授权可撤销 | ✅ PASETO 撤销列表 | `paseto_handler.is_token_revoked` |
+| 全程可追溯 | ✅ traces + A2A evidence + 治理审计 | `agent_governance_audit.run_governance_audit` |
+
+### 8.2 与本文 §一 自检结论的关系
+
+本文 §一 的「ATH 5/5 通过」是**控制点存在性自检**，不因矩阵补充而升格为「已通过信通院评估」。
+矩阵中标注为「✗ 未实现」的两项（去中心化凭证、双向回执）与本仓自检口径一致，
+不得在报名材料中表述为已具备。
+
+### 8.3 令牌契约相关改动（跨仓同批）
+
+- 验签侧令牌类型双读（`type`/`typ`）：`app/auth/token_type.py`（纯函数）+
+  `paseto_handler.verify_token/verify_refresh_token` + `app/auth/ecosystem.py::verify_life_token`；
+  生态令牌仅接受 `access`，footer `typ=rt` 继续作为叠加拒绝信号。
+- 跨品牌角色映射：`app/auth/role_mapping.py` + `config/role_mapping.json`；
+  映射取值待业务口径，当前空表恒走「缺失即降权」→ 外部主体落在 `homeowner`。

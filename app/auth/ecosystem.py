@@ -21,6 +21,7 @@ from paseto.protocols.v4 import ProtocolVersion4 as v4
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.user import User
+from app.auth.token_type import TokenTypeConflict, normalize_token_type
 
 # 索克生活的签发者标识（与 suoke_life auth-service iss 一致）
 _ECOSYSTEM_ISSUERS = ("suoke-life-auth",)
@@ -75,7 +76,17 @@ def verify_life_token(token: str, public_paserk: str | None) -> dict:
         raise EcosystemAuthError("ECOSYSTEM_ISSUER_MISMATCH", "生态令牌签发者不符")
     if claims.get("aud") not in _ECOSYSTEM_AUDIENCES:
         raise EcosystemAuthError("ECOSYSTEM_AUDIENCE_MISMATCH", "生态令牌受众不符")
-    if claims.get("type") != "access":
+    # 生态契约 v1.0.0（R6.2）：类型声明双读（type/typ 归一），断言仅接受 access。
+    # 生活侧已双写 type+typ；单键判断会让只带 typ 的令牌被误拒、只带 refresh 的被误放。
+    try:
+        token_type = normalize_token_type(claims)
+    except TokenTypeConflict as e:
+        raise EcosystemAuthError("ECOSYSTEM_TYPE_MISMATCH", str(e)) from e
+    if not token_type:
+        raise EcosystemAuthError(
+            "ECOSYSTEM_TYPE_MISSING", "生态令牌缺少类型声明（仅接受 access）"
+        )
+    if token_type != "access":
         raise EcosystemAuthError("ECOSYSTEM_TYPE_MISMATCH", "生态令牌类型不符（仅接受 access）")
 
     exp_str = claims.get("exp")
@@ -97,7 +108,7 @@ def verify_life_token(token: str, public_paserk: str | None) -> dict:
         "username": claims.get("username") or str(user_id),
         "roles": claims.get("roles") or ["user"],
         "iss": claims.get("iss", ""),
-        "type": claims.get("type", ""),
+        "type": token_type,
     }
 
 

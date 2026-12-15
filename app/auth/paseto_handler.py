@@ -13,6 +13,12 @@ from paseto.keys.symmetric_key import SymmetricKey
 from paseto.protocols.v4 import ProtocolVersion4 as v4
 
 from app.config import get_settings
+from app.auth.token_type import (
+    TokenTypeConflict,
+    is_access_declaration,
+    is_refresh_declaration,
+    normalize_token_type,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -482,9 +488,13 @@ def verify_token(token: str) -> dict:
     if token.startswith("v4.public."):
         payload, footer = _decode_public(token)
         _validate_issuer_audience(payload)
-        # 刷新令牌不可作访问令牌：footer typ=rt 或 type=refresh（生态契约别名）任一命中即拒
-        if (footer or {}).get("typ") == "rt" or payload.get("type") == "refresh":
-            raise TokenInvalidError("刷新令牌不可用于访问接口")
+        # 刷新令牌不可作访问令牌：claims 双读（type/typ）或 footer typ=rt 任一命中即拒
+        # （生态契约 v1.0.0，R6.2：不再只看 type，避免只带 typ 的跨品牌令牌被误放）
+        try:
+            if not is_access_declaration(payload, footer):
+                raise TokenInvalidError("刷新令牌不可用于访问接口")
+        except TokenTypeConflict as e:
+            raise TokenInvalidError(str(e)) from e
         return payload
     if token.startswith("v4.local.") or token.startswith("v2.local."):
         if not _legacy_local_accepted():
@@ -494,7 +504,10 @@ def verify_token(token: str) -> dict:
 
 
 def verify_refresh_token(token: str) -> dict:
-    """校验刷新令牌（refresh），返回 payload；要求 footer typ=rt。
+    """校验刷新令牌（refresh），返回 payload。
+
+    生态契约 v1.0.0（R6.2）：类型判定双读——footer typ=rt（本仓历史信号）或
+    claims 归一为 refresh（type/refresh 或 typ/rt）任一命中即认可；两键冲突拒绝。
 
     Raises:
         TokenExpiredError / TokenInvalidError
@@ -503,6 +516,10 @@ def verify_refresh_token(token: str) -> dict:
         raise TokenInvalidError("刷新令牌格式无效")
     payload, footer = _decode_public(token)
     _validate_issuer_audience(payload)
-    if (footer or {}).get("typ") != "rt":
+    try:
+        is_refresh = is_refresh_declaration(payload, footer)
+    except TokenTypeConflict as e:
+        raise TokenInvalidError(str(e)) from e
+    if not is_refresh:
         raise TokenInvalidError("非刷新令牌")
     return payload

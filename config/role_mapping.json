@@ -1,0 +1,71 @@
+{
+  "contract": "cross_brand_role_mapping",
+  "contract_version": "1.0.0",
+  "status": "placeholder_values_pending_business_rule",
+  "updated_at": "2026-12-15",
+  "host_repo": "suoke.club",
+  "participants": ["suoke.club", "suoke_life", "i-home.life"],
+  "companion_docs": [
+    "backend/contracts/ECOSYSTEM_TOKEN_CONTRACT.md",
+    "backend/contracts/ecosystem_token_contract.json"
+  ],
+  "red_line": "缺失即降权：未配置映射 / 源角色未知 / 源角色为空 / 目标角色不在本仓角色表 / 目标角色属高权角色 → 一律返回目标仓最小权限角色（fallback_role）；禁止默认透传、禁止默认升权、禁止把外部角色直接当作本仓高权角色使用",
+  "default_fallback_role": "guest",
+  "brands": {
+    "suoke_club": {
+      "fallback_role": "member",
+      "roles": ["member", "grower", "provider", "observer", "verifier", "operator"],
+      "privileged_roles": ["operator", "verifier"],
+      "note": "俱乐部角色见 backend/shared/rbac.py（admin 历史命名已收敛到 operator）"
+    },
+    "suoke_life": {
+      "fallback_role": "user",
+      "roles": [
+        "user",
+        "guest",
+        "patient",
+        "doctor",
+        "nurse",
+        "researcher",
+        "partner",
+        "premium",
+        "trial",
+        "enterprise",
+        "merchant",
+        "moderator",
+        "admin",
+        "system"
+      ],
+      "privileged_roles": ["admin", "system", "doctor"],
+      "note": "生活侧角色见 lib/models/user/user_model.dart UserRole 与 shared/auth_client.py::_ROLE_PERMISSION_MAP"
+    },
+    "i_home": {
+      "fallback_role": "homeowner",
+      "roles": ["homeowner", "designer", "contractor", "supplier", "admin"],
+      "privileged_roles": ["admin"],
+      "note": "家居侧角色见 app/models/user.py role 字段与 app/rbac.py::DEFAULT_ROLE_PERMISSIONS"
+    }
+  },
+  "mappings": {
+    "suoke_life->suoke_club": {},
+    "i_home->suoke_club": {},
+    "suoke_club->suoke_life": {},
+    "i_home->suoke_life": {},
+    "suoke_club->i_home": {},
+    "suoke_life->i_home": {}
+  },
+  "pending": [
+    "跨品牌角色映射取值（业务口径未定，当前全部为空表；空表即触发「缺失即降权」）",
+    "是否需要「同义角色直通」（如 life user ↔ club member）需业务确认后再填，禁止在代码里硬编码直通规则",
+    "映射表是否需要按租户/场景细分，待业务口径"
+  ],
+  "usage": {
+    "resolver": "resolve_role(contract, source_brand, source_role, target_brand) -> str；resolve_role_detail(...) 返回 {role, downgraded, reason} 供审计留痕",
+    "implementation": {
+      "suoke.club": "backend/shared/role_mapping.py",
+      "suoke_life": "functionai_services/shared/role_mapping.py",
+      "i-home.life": "app/auth/role_mapping.py"
+    },
+    "三仓同源": "本 JSON 与 resolver 语义在三仓保持一致；改映射先改本文件（club 为宿主仓），再同步两仓副本"
+  }
+}
